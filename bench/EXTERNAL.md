@@ -1,6 +1,6 @@
 # Candidates outside the shipped binary
 
-The live bake-off in [RESULTS.md](RESULTS.md) measured the engines that are compiled into `nearmic-bakeoff`. `dsp-dereverb` is the only one of those that passed every gate, and it is the engine in the release binary.
+The live bake-off in [RESULTS.md](RESULTS.md) measured the engines that are compiled into `nearmic-bakeoff`. `dsp-dereverb` is the only one of those that passed every gate, and it is the engine in the release binary. (Historical record: the desktop default engine is now `deepfilter`, and the bake-off winner gate is gone.)
 
 RNNoise, LocalVQE, and both DPDFNet models were then run on the same fixture. The measured rows are in [AI.md](AI.md). Short version: DPDFNet is fast on this machine, and it does not pass the loudness gate unless a makeup gain is added by hand.
 

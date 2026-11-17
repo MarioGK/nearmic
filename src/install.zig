@@ -160,7 +160,7 @@ test "installer writes unit desktop and config once" {
     try std.testing.expect(std.mem.endsWith(u8, cfg, "/.config/nearmic/config.toml"));
     const cfg_body = try std.fs.cwd().readFileAlloc(std.testing.allocator, cfg, 8192);
     defer std.testing.allocator.free(cfg_body);
-    try std.testing.expect(std.mem.indexOf(u8, cfg_body, "engine = \"dsp-dereverb\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, cfg_body, "engine = \"deepfilter\"") != null);
 
     try std.fs.cwd().writeFile(.{ .sub_path = cfg, .data = "engine = \"leveler\"\n# mine\n" });
     try writeFresh(dest, "STAY");

@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NearMic Console · desktop</title>
+<style>
+/* Layout: a mixing-desk meter bridge. One header strip, then a 4-column
+   panel grid that fills the viewport exactly; stacks to one column on phones. */
+:root {
+  color-scheme: dark;
+  --bg: #0b1114; --panel: #121b20; --panel-2: #18242a; --line: #23333b;
+  --fg: #e6eef0; --dim: #8aa0a8; --faint: #55686f;
+  --accent: #f2b23a;            /* VU amber */
+  --ok: #3fd08c; --warn: #f2b23a; --bad: #ff5d5d; --info: #4bb8e8;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  --gap: 10px;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--bg); color: var(--fg); font: 13px/1.35 var(--sans);
+  display: flex; flex-direction: column; gap: var(--gap);
+  padding: var(--gap) max(12px, env(safe-area-inset-right, 0px)) var(--gap) max(12px, env(safe-area-inset-left, 0px));
+  font-variant-numeric: tabular-nums;
+}
+header {
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  padding: 8px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+}
+header h1 { font-size: 16px; margin: 0; letter-spacing: .02em; font-weight: 650; }
+header h1 span { color: var(--accent); }
+.hmeta { color: var(--dim); font-size: 12px; display: flex; gap: 16px; flex-wrap: wrap; align-items: center; }
+.hmeta b { color: var(--fg); font-weight: 550; font-family: var(--mono); }
+.spacer { flex: 1; }
+.pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 99px;
+  font-size: 12px; font-weight: 600; border: 1px solid var(--line); background: var(--panel-2);
+}
+.pill::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
+.pill.ok { color: var(--ok); } .pill.ok::before { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+.pill.warn { color: var(--warn); } .pill.warn::before { background: var(--warn); }
+.pill.bad { color: var(--bad); } .pill.bad::before { background: var(--bad); }
+
+main {
+  flex: 1; min-height: 0; display: grid; gap: var(--gap);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-rows: repeat(3, minmax(0, 1fr));
+}
+section {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  padding: 10px 12px; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 6px; overflow: hidden;
+}
+section.wide { grid-column: span 2; }
+h2 {
+  margin: 0; font-size: 10.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--dim);
+  font-weight: 600; display: flex; justify-content: space-between; gap: 8px; align-items: baseline;
+}
+h2 em { font-style: normal; letter-spacing: 0; text-transform: none; color: var(--faint); font-family: var(--mono); font-size: 11px; }
+.big { font: 600 30px/1 var(--mono); letter-spacing: -.02em; }
+.big small { font-size: 13px; color: var(--dim); font-weight: 500; margin-left: 3px; }
+.row { display: flex; gap: 12px; align-items: flex-end; justify-content: space-between; }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; font-size: 12px; }
+.kv dt { color: var(--dim); } .kv dd { margin: 0; text-align: right; font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 0 20px; min-height: 0; }
+canvas { width: 100%; flex: 1; min-height: 24px; display: block; }
+.bar { height: 7px; background: var(--panel-2); border-radius: 4px; overflow: hidden; }
+.bar i { display: block; height: 100%; width: 0; background: var(--info); border-radius: 4px; transition: width .4s; }
+.cores { display: grid; grid-template-columns: repeat(8, 1fr); gap: 5px; align-items: end; height: 46px; }
+.core { display: flex; flex-direction: column; justify-content: flex-end; height: 100%; gap: 2px; }
+.core b { display: block; background: var(--info); border-radius: 2px 2px 0 0; min-height: 2px; transition: height .4s; }
+.core span { font: 9.5px var(--mono); color: var(--faint); text-align: center; }
+.ok-t { color: var(--ok); } .warn-t { color: var(--warn); } .bad-t { color: var(--bad); } .dim { color: var(--dim); }
+
+/* audio meters */
+.meter { display: grid; grid-template-columns: 24px 1fr 52px; gap: 8px; align-items: center; font: 11px var(--mono); color: var(--dim); }
+.vu { position: relative; height: 12px; border-radius: 3px; background:
+  linear-gradient(90deg, #1f6f52 0 70%, #7a6220 70% 88%, #6e2a2a 88%); overflow: hidden; }
+.vu i { position: absolute; inset: 0 0 0 auto; background: var(--panel-2); width: 100%; transition: width .09s linear; }
+.vu u { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--fg); left: 0; transition: left .09s linear; }
+.scale { display: flex; justify-content: space-between; font: 9px var(--mono); color: var(--faint); margin: 0 60px 0 32px; }
+.path { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+.node { padding: 3px 8px; border-radius: 5px; background: var(--panel-2); border: 1px solid var(--line); white-space: nowrap; }
+.node em { font-style: normal; color: var(--dim); }
+.arrow { color: var(--faint); font-family: var(--mono); }
+.arrow.on { color: var(--ok); } .arrow.off { color: var(--bad); }
+.chips { display: flex; flex-wrap: wrap; gap: 5px; overflow: auto; }
+.chip { font: 11px var(--mono); padding: 2px 7px; border-radius: 4px; background: var(--panel-2); border-left: 3px solid var(--faint); white-space: nowrap; }
+.chip.ok { border-color: var(--ok); } .chip.bad { border-color: var(--bad); color: var(--bad); } .chip.warn { border-color: var(--warn); }
+#stale { display: none; color: var(--bad); font-weight: 600; }
+body.stale #stale { display: inline; }
+body.stale main { opacity: .55; }
+
+@media (max-width: 1100px) {
+  html, body { height: auto; }
+  main { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: none; grid-auto-rows: minmax(190px, auto); }
+}
+@media (max-width: 620px) {
+  main { grid-template-columns: minmax(0, 1fr); }
+  section.wide { grid-column: auto; }
+  .two { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Near<span>Mic</span> Console</h1>
+  <div class="hmeta">
+    <span>host <b id="h-host">–</b></span>
+    <span>up <b id="h-up">–</b></span>
+    <span id="h-os" class="dim"></span>
+  </div>
+  <div class="spacer"></div>
+  <span id="stale">no data</span>
+  <span class="pill" id="p-svc">nearmic.service</span>
+  <span class="pill" id="p-mic">microphone</span>
+  <span class="pill" id="p-sys">system</span>
+</header>
+
+<main>
+  <section>
+    <h2>CPU <em id="cpu-info">–</em></h2>
+    <div class="row"><div class="big"><span id="cpu">0</span><small>%</small></div>
+      <div class="kv" style="font-size:11px"><dt>load</dt><dd id="load">–</dd><dt>pressure</dt><dd id="psi">–</dd></div></div>
+    <div class="cores" id="cores"></div>
+    <canvas id="c-cpu"></canvas>
+  </section>
+
+  <section>
+    <h2>Temperature <em id="t-n">–</em></h2>
+    <div class="row"><div class="big"><span id="t-max">0</span><small>°C hottest</small></div></div>
+    <dl class="kv" id="t-zones" style="font-size:11px"></dl>
+    <canvas id="c-temp"></canvas>
+  </section>
+
+  <section>
+    <h2>Memory <em id="mem-total">–</em></h2>
+    <div class="row"><div class="big"><span id="mem">0</span><small>% used</small></div>
+      <div class="kv" style="font-size:11px"><dt>used</dt><dd id="mem-used">–</dd><dt>cache</dt><dd id="mem-cache">–</dd><dt>swap</dt><dd id="swap">–</dd></div></div>
+    <div class="bar"><i id="mem-bar"></i></div>
+    <canvas id="c-mem"></canvas>
+  </section>
+
+  <section>
+    <h2>NearMic engine <em id="nm-pid">–</em></h2>
+    <div class="row"><div class="big" style="font-size:24px" id="nm-engine">–</div><span class="pill" id="nm-stream">–</span></div>
+    <dl class="kv">
+      <dt>mode</dt><dd id="nm-mode">–</dd>
+      <dt>delay</dt><dd id="nm-delay">–</dd>
+      <dt>underruns</dt><dd id="nm-under">–</dd>
+      <dt>ring fill</dt><dd id="nm-fill">–</dd>
+      <dt>app reading</dt><dd id="nm-rate">–</dd>
+      <dt>daemon CPU / RAM</dt><dd id="nm-cpu">–</dd>
+      <dt>graph</dt><dd id="nm-quantum">–</dd>
+    </dl>
+  </section>
+
+  <section class="wide">
+    <h2>Audio input <em id="lv-state">meter idle</em></h2>
+    <div class="meter"><span>in</span><div class="vu"><i id="vu-l"></i><u id="pk-l"></u></div><span id="db-l">–</span></div>
+    <div class="scale"><span>-60</span><span>-48</span><span>-36</span><span>-24</span><span>-12</span><span>0 dBFS</span></div>
+    <canvas id="c-lvl"></canvas>
+    <div class="path">
+      <span class="node" id="n-src">microphone</span><span class="arrow" id="a-src">──▶</span>
+      <span class="node">NearMic <em id="path-engine"></em></span><span class="arrow" id="a-mic">──▶</span>
+      <span class="node">apps <em>nearmic source</em></span>
+    </div>
+  </section>
+
+  <section class="wide">
+    <h2>Services <em id="sv-failed">–</em></h2>
+    <div class="chips" id="units"></div>
+    <dl class="kv" style="font-size:11px">
+      <dt>running since</dt><dd id="sv-since">–</dd>
+      <dt>restarts</dt><dd id="sv-restarts">–</dd>
+      <dt>main pid</dt><dd id="sv-pid">–</dd>
+      <dt>last result</dt><dd id="sv-result">–</dd>
+    </dl>
+  </section>
+
+  <section class="wide">
+    <h2>Config <em>~/.config/nearmic/config.toml</em></h2>
+    <div class="two">
+      <dl class="kv">
+        <dt>profile</dt><dd id="cf-profile">–</dd>
+        <dt>engine</dt><dd id="cf-engine">–</dd>
+        <dt>mode</dt><dd id="cf-mode">–</dd>
+        <dt>listen</dt><dd id="cf-listen">–</dd>
+      </dl>
+      <dl class="kv">
+        <dt>gain</dt><dd id="cf-gain">–</dd>
+        <dt>source</dt><dd id="cf-source">–</dd>
+        <dt>threads</dt><dd id="cf-threads">–</dd>
+        <dt>cpu budget</dt><dd id="cf-budget">–</dd>
+      </dl>
+    </div>
+  </section>
+
+  <section class="wide">
+    <h2>System</h2>
+    <div class="two">
+      <dl class="kv">
+        <dt>host</dt><dd id="s-host">–</dd>
+        <dt>os</dt><dd id="s-os">–</dd>
+      </dl>
+      <dl class="kv">
+        <dt>kernel</dt><dd id="s-kernel">–</dd>
+        <dt>cores</dt><dd id="s-cores">–</dd>
+        <dt>time</dt><dd id="s-time">–</dd>
+      </dl>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const N = 120, hist = {cpu: [], tc: [], mem: [], ll: []};
+const push = (k, v) => { const a = hist[k]; a.push(v); if (a.length > N) a.shift(); };
+const bytes = (b, s = "") => { const u = ["B", "K", "M", "G", "T"]; let i = 0; while (b >= 1024 && i < 4) { b /= 1024; i++; } return (b >= 100 || i === 0 ? b.toFixed(0) : b.toFixed(1)) + " " + u[i] + (i ? "B" : "") + s; };
+const dur = s => { const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m ${Math.floor(s % 60)}s`; };
+const set = (id, text, cls) => { const e = $(id); if (e.textContent !== String(text)) e.textContent = text; if (cls !== undefined) e.className = cls; };
+const pill = (id, level, text) => { const e = $(id); e.className = "pill " + level; e.textContent = text; };
+const tail = s => (s || "").split(".").pop();
+
+function spark(id, series, opt = {}) {
+  const c = $(id), r = c.getBoundingClientRect(), dpr = devicePixelRatio || 1;
+  if (r.width < 4 || r.height < 4) return;
+  if (c.width !== Math.round(r.width * dpr) || c.height !== Math.round(r.height * dpr)) { c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr); }
+  const g = c.getContext("2d"), W = c.width, H = c.height;
+  g.clearRect(0, 0, W, H);
+  g.strokeStyle = css("--line"); g.lineWidth = 1;
+  for (let i = 1; i < 4; i++) { const y = Math.round(H * i / 4) + .5; g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke(); }
+  let lo = opt.min ?? 0, hi = opt.max;
+  if (hi === undefined) hi = Math.max(opt.floor ?? 1, ...series.flatMap(s => s.data)) * 1.15;
+  series.forEach(s => {
+    const d = s.data; if (d.length < 2) return;
+    const x = i => W - (d.length - 1 - i) * (W / (N - 1)), y = v => H - 2 - (Math.min(hi, Math.max(lo, v)) - lo) / (hi - lo) * (H - 4);
+    g.beginPath(); d.forEach((v, i) => i ? g.lineTo(x(i), y(v)) : g.moveTo(x(i), y(v)));
+    g.strokeStyle = s.color; g.lineWidth = 1.6 * dpr; g.lineJoin = "round"; g.stroke();
+    if (s.fill) { g.lineTo(W, H); g.lineTo(x(0), H); g.closePath(); g.globalAlpha = .13; g.fillStyle = s.color; g.fill(); g.globalAlpha = 1; }
+    g.beginPath(); g.arc(W - 2 * dpr, y(d[d.length - 1]), 2.5 * dpr, 0, 7); g.fillStyle = s.color; g.fill();
+  });
+}
+
+function render(d) {
+  if (!d.ts) return;
+  const info = d.info || {}, m = d.mem, nm = d.nearmic || {}, cfg = d.config || {},
+        u = d.units || {}, ud = d.unit || {};
+  set("h-host", info.host || "–"); set("h-up", dur(d.uptime)); set("h-os", info.os || "");
+  // cpu
+  set("cpu", d.cpu.toFixed(0));
+  set("cpu-info", (info.ncpu || d.cores.length) + " threads");
+  const cores = $("cores");
+  if (cores.children.length !== d.cores.length) {
+    cores.style.gridTemplateColumns = `repeat(${d.cores.length}, 1fr)`;
+    cores.innerHTML = d.cores.map((_, i) => `<div class="core"><b></b><span>${i + 1}</span></div>`).join("");
+  }
+  d.cores.forEach((v, i) => cores.children[i].firstChild.style.height = Math.max(3, v) + "%");
+  set("load", d.load.map(x => x.toFixed(2)).join(" ")); set("psi", `cpu ${d.psi.cpu}% io ${d.psi.io}%`);
+  push("cpu", d.cpu); spark("c-cpu", [{data: hist.cpu, color: css("--info"), fill: 1}], {max: 100});
+  // temperature (generic /sys/class/thermal zones)
+  const zones = Object.entries(d.temps || {}).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+  set("t-n", zones.length ? zones.length + " zone" + (zones.length > 1 ? "s" : "") : "no thermal zones");
+  const hot = zones[0] ? zones[0][1] : 0;
+  set("t-max", zones.length ? hot.toFixed(1) : "–", hot > 90 ? "bad-t" : hot > 80 ? "warn-t" : "");
+  $("t-zones").innerHTML = zones.map(([k, v]) => `<dt>${k}</dt><dd>${v.toFixed(1)} °C</dd>`).join("") || '<dt class="dim">no zones</dt><dd></dd>';
+  push("tc", hot);
+  spark("c-temp", [{data: hist.tc, color: css("--accent"), fill: 1}], {min: 25, max: 100});
+  // memory
+  const used = m.total - m.avail, mp = 100 * used / m.total;
+  set("mem", mp.toFixed(0)); set("mem-total", bytes(m.total)); set("mem-used", bytes(used)); set("mem-cache", bytes(m.cached));
+  set("swap", m.swap_total ? bytes(m.swap_total - m.swap_free) + " / " + bytes(m.swap_total) : "none");
+  $("mem-bar").style.width = mp + "%"; push("mem", mp); spark("c-mem", [{data: hist.mem, color: css("--info"), fill: 1}], {max: 100});
+  // nearmic
+  const nmUp = (u.nearmic || ud.ActiveState) === "active", streaming = nm.streaming === "1";
+  set("nm-engine", nm.engine || "–"); set("path-engine", nm.engine ? "· " + nm.engine : "");
+  pill("nm-stream", !nmUp ? "bad" : streaming ? "ok" : "warn", !nmUp ? "stopped" : streaming ? "streaming" : "idle");
+  set("nm-mode", nm.mode || "–");
+  set("nm-delay", nm.delay_samples ? (nm.delay_samples / 48).toFixed(1) + " ms" : "–");
+  set("nm-under", nm.underruns ?? "–", +nm.underruns > 0 ? "warn-t" : "ok-t");
+  set("nm-fill", nm.out_fill ? nm.out_fill + " frames" : "–");
+  set("nm-rate", nm.played_total_rate > 0 ? (nm.played_total_rate / 1000).toFixed(1) + " kHz" : "idle (no app recording)", nm.played_total_rate > 0 ? "ok-t" : "dim");
+  set("nm-cpu", d.nm_proc ? `${d.nm_proc.cpu}% · ${bytes(d.nm_proc.rss)}` : "–"); set("nm-pid", d.nm_proc ? "pid " + d.nm_proc.pid : "not running");
+  set("nm-quantum", (nm.graph_max_request || "–") + " frames");
+  // audio path
+  const src = nm.source || cfg.source || "";
+  set("n-src", src ? tail(src) : "default source");
+  $("a-src").className = "arrow " + (streaming ? "on" : "off");
+  $("a-mic").className = "arrow " + (nm.played_total_rate > 0 ? "on" : "off");
+  // services
+  const failed = d.failed || [];
+  $("units").innerHTML = Object.entries(u).map(([k, v]) =>
+    `<span class="chip ${v === "active" ? "ok" : v === "activating" ? "warn" : "bad"}">${k}.service · ${v}</span>`).join("")
+    + failed.map(f => `<span class="chip bad">${f} · failed</span>`).join("");
+  set("sv-failed", failed.length ? failed.length + " failed: " + failed.join(", ") : "none failed", failed.length ? "bad-t" : "");
+  set("sv-since", ud.ActiveEnterTimestamp || "–");
+  set("sv-restarts", ud.NRestarts ?? "–");
+  set("sv-pid", ud.MainPID && ud.MainPID !== "0" ? ud.MainPID : "–");
+  set("sv-result", ud.Result || "–");
+  // config
+  set("cf-profile", cfg.profile || "–"); set("cf-engine", cfg.engine || "–");
+  set("cf-mode", cfg.mode || "–"); set("cf-listen", cfg.listen || "–");
+  set("cf-gain", cfg.gain_db !== "" && cfg.gain_db !== undefined ? cfg.gain_db + " dB" : "–");
+  set("cf-source", src || "(default)", src ? "" : "dim");
+  set("cf-threads", cfg.threads === "" || cfg.threads === undefined ? "profile default" : cfg.threads);
+  set("cf-budget", cfg.cpu_budget === "" || cfg.cpu_budget === undefined ? "profile default" : cfg.cpu_budget);
+  // system
+  set("s-host", info.host || "–"); set("s-os", info.os || "–"); set("s-kernel", info.kernel || "–");
+  set("s-cores", info.ncpu || d.cores.length); set("s-time", new Date(d.ts * 1000).toLocaleTimeString());
+  // header pills
+  pill("p-svc", nmUp ? "ok" : "bad", nmUp ? "nearmic.service active" : "nearmic.service " + (u.nearmic || ud.ActiveState || "unknown"));
+  pill("p-mic", !nmUp ? "bad" : streaming ? "ok" : "warn", !nmUp ? "NearMic stopped" : streaming ? "microphone live" : "idle");
+  const sysBad = failed.length || hot > 90, sysWarn = mp > 90 || +nm.underruns > 0;
+  pill("p-sys", sysBad ? "bad" : sysWarn ? "warn" : "ok", sysBad ? "needs attention" : sysWarn ? "check warnings" : "all healthy");
+}
+
+function renderLevels(l) {
+  const pos = db => Math.max(0, Math.min(100, (db + 60) / 60 * 100));
+  $("vu-l").style.width = (100 - pos(l.l)) + "%"; $("pk-l").style.left = `calc(${pos(l.pl)}% - 2px)`;
+  set("db-l", l.ok ? l.l.toFixed(0) + " dB" : "–");
+  set("lv-state", l.ok ? "live · RMS bar, peak tick" : "meter starting…");
+  if (l.ok) push("ll", l.l);
+}
+
+let last = 0;
+async function tick() {
+  try {
+    const r = await fetch("/api", {cache: "no-store"}); const d = await r.json();
+    if (d.ts) { render(d); last = Date.now(); }
+  } catch (e) {}
+  document.body.classList.toggle("stale", Date.now() - last > 5000);
+}
+async function tickLevels() {
+  try { const r = await fetch("/levels", {cache: "no-store"}); renderLevels(await r.json()); } catch (e) {}
+  spark("c-lvl", [{data: hist.ll, color: css("--ok"), fill: 1}], {min: -70, max: 0});
+}
+tick(); setInterval(tick, 1000); setInterval(tickLevels, 150);
+</script>
+</body>
+</html>

@@ -1,36 +1,37 @@
 const std = @import("std");
 const dsp = @import("dsp.zig");
-const options = @import("build_options");
+const engines = @import("engines.zig");
 
-extern "c" fn sysconf(name: c_int) c_long;
-const sc_clk_tck: c_int = 2;
+extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+extern "c" fn unsetenv(name: [*:0]const u8) c_int;
 
-const Engine = struct {
-    name: []const u8,
-    block: usize,
-    delay: usize,
-    ctx: *anyopaque,
-    deinit: *const fn (*anyopaque) void,
-    process: *const fn (*anyopaque, []const f32, []f32) void,
-    linear: *const fn (*anyopaque, []const f32, []f32) void,
-    passes_cpu: bool = false,
-};
+/// Deterministic engine benchmark (`nearmic bench`).
+///
+/// Contract: the same binary on the same machine prints byte-identical output
+/// on every run. Everything that feeds a printed number is either a fixed
+/// fixture, bit-exact float arithmetic on that fixture, or a wide bucket:
+///
+/// - fixtures come from the fixed-seed PRNG (makeFarMic, seed 42) and the
+///   deterministic impulse (makeImpulse); no wall clock, no /proc/cpuinfo,
+///   no core count, no hostname anywhere in the output;
+/// - every quality float is rounded exactly once, to centi-dB or per-mille,
+///   and the pass gates and points read only those integers;
+/// - latency is the engine-table algorithmic delay in samples
+///   (Slot.delaySamples: adapter pad + algo_delay + the voice post 256-sample
+///   look-ahead when the engine ships one), never a measurement;
+/// - the only timed quantity is the realtime factor, and only its median-of-5
+///   bucket (edges 0.50 and 2.00) is printed. The engine row SET is
+///   linkage-dependent (qa-style availability); each row is deterministic.
+///
+/// Engines are processed single-threaded with the shipped configuration:
+/// DF_THREADS=1 (the vendored parallel ERB decoder is bit-identical, but one
+/// thread is the fixed count), gain 0, voice post as linked.
 
-const Row = struct {
-    name: []const u8,
-    cpu: f64,
-    p99_ms: f64,
-    block_ms: f64,
-    delay_ms: f64,
-    speech_db: f32,
-    speech_in_db: f32,
-    loud_err: f32,
-    pause_in_db: f32,
-    pause_out_db: f32,
-    tail_ratio: f32,
-    tail_raw: f32,
-    pass: bool,
-};
+pub const fixture_seed: u32 = 42;
+const warmup_reps: usize = 1;
+const measured_reps: usize = 5;
+pub const rtf_edge_fast: f64 = 0.50;
+pub const rtf_edge_slow: f64 = 2.00;
 
 pub const Fixture = struct {
     samples: []f32,
@@ -95,52 +96,6 @@ pub fn makeImpulse(allocator: std.mem.Allocator) ![]f32 {
     return samples;
 }
 
-var model_buf: [128]u8 = undefined;
-
-fn cpuModel() []const u8 {
-    const text = std.fs.cwd().readFileAlloc(std.heap.page_allocator, "/proc/cpuinfo", 1 << 16) catch return "unknown";
-    defer std.heap.page_allocator.free(text);
-    const key = "model name";
-    const at = std.mem.indexOf(u8, text, key) orelse return "unknown";
-    const rest = text[at + key.len ..];
-    const colon = std.mem.indexOfScalar(u8, rest, ':') orelse return "unknown";
-    const line = rest[colon + 1 ..];
-    const end = std.mem.indexOfScalar(u8, line, '\n') orelse line.len;
-    const name = std.mem.trim(u8, line[0..end], " \t");
-    if (name.len == 0) return "unknown";
-    const n = @min(name.len, model_buf.len);
-    @memcpy(model_buf[0..n], name[0..n]);
-    return model_buf[0..n];
-}
-
-fn procCpuSeconds() !f64 {
-    const text = try std.fs.cwd().readFileAlloc(std.heap.page_allocator, "/proc/self/stat", 1 << 16);
-    defer std.heap.page_allocator.free(text);
-    const paren = std.mem.lastIndexOfScalar(u8, text, ')') orelse return error.BadStat;
-    var it = std.mem.tokenizeScalar(u8, text[paren + 1 ..], ' ');
-    var field: usize = 0;
-    var utime: u64 = 0;
-    var stime: u64 = 0;
-    while (it.next()) |tok| {
-        field += 1;
-        if (field == 12) utime = try std.fmt.parseInt(u64, tok, 10);
-        if (field == 13) {
-            stime = try std.fmt.parseInt(u64, tok, 10);
-            break;
-        }
-    }
-    const ticks = sysconf(sc_clk_tck);
-    return @as(f64, @floatFromInt(utime + stime)) / @as(f64, @floatFromInt(ticks));
-}
-
-fn percentile(times: []u64, p: f64) u64 {
-    if (times.len == 0) return 0;
-    std.mem.sort(u64, times, {}, std.sort.asc(u64));
-    var idx: usize = @intFromFloat(@floor(p * @as(f64, @floatFromInt(times.len - 1))));
-    if (idx >= times.len) idx = times.len - 1;
-    return times[idx];
-}
-
 fn maskedRms(samples: []const f32, mask: []const u8, want: u8, skip: usize, delay: usize) f32 {
     var acc: f32 = 0;
     var n: usize = 0;
@@ -198,275 +153,269 @@ fn tailRatio(samples: []const f32, delay: usize) f32 {
     return late / early;
 }
 
-const ZigCtx = struct { chain: dsp.Chain };
-
-fn zigDeinit(ptr: *anyopaque) void {
-    _ = ptr;
+/// Round a dB float exactly once to centi-dB.
+fn centiOf(db: f32) i32 {
+    return @intFromFloat(@round(db * 100.0));
 }
 
-fn zigProcess(ptr: *anyopaque, in: []const f32, out: []f32) void {
-    const ctx: *ZigCtx = @ptrCast(@alignCast(ptr));
-    ctx.chain.process(in, out);
+/// Round a ratio float exactly once to per-mille.
+fn pmilleOf(ratio: f32) i32 {
+    return @intFromFloat(@round(ratio * 1000.0));
 }
 
-fn zigLinear(ptr: *anyopaque, in: []const f32, out: []f32) void {
-    const ctx: *ZigCtx = @ptrCast(@alignCast(ptr));
-    ctx.chain.processLinear(in, out);
-}
+pub const Row = struct {
+    /// JSON and table field order is this declaration order.
+    engine: []const u8,
+    speech_dbfs_centi: i32,
+    pause_dbfs_centi: i32,
+    tail_ratio_pmille: i32,
+    latency_samples: u32,
+    rtf_bucket: u8,
+    pass: bool,
+    points: i32,
 
-const SpeexCtx = struct {
-    eng: *SpeexEng,
-    leveler: dsp.Chain,
-    pending_in: [3840]f32 = undefined,
-    pending_n: usize = 0,
+    not_chopped: bool,
+    loud_enough: bool,
+    pauses_ok: bool,
+    tail_ok: bool,
 };
 
-const SpeexEng = opaque {};
-extern fn speex_eng_new(dereverb: c_int) ?*SpeexEng;
-extern fn speex_eng_free(eng: ?*SpeexEng) void;
-extern fn speex_eng_frame() c_int;
-extern fn speex_eng_process(eng: *SpeexEng, in: [*]const f32, out: [*]f32) void;
+pub const Report = struct {
+    rows: []Row,
+    winner: []const u8,
+    overall_total: i32,
+    speech_in_centi: i32,
+    pause_in_centi: i32,
+    raw_tail_pmille: i32,
+};
 
-fn speexDeinit(ptr: *anyopaque) void {
-    const ctx: *SpeexCtx = @ptrCast(@alignCast(ptr));
-    speex_eng_free(ctx.eng);
+const JsonRow = struct {
+    engine: []const u8,
+    speech_dbfs_centi: i32,
+    pause_dbfs_centi: i32,
+    tail_ratio_pmille: i32,
+    latency_samples: u32,
+    rtf_bucket: u8,
+    pass: bool,
+    /// The engine's integer point total. Key must stay literally "total":
+    /// scripts/bench-consistency.sh and the refactor gate key the runs off
+    /// "total":<int> matches in print order (one per engine row).
+    total: i32,
+};
+
+const JsonReport = struct {
+    fixture_seed: u32,
+    engines: []const JsonRow,
+    winner: []const u8,
+    overall_total: i32,
+};
+
+fn rtfBucket(rtf: f64) u8 {
+    if (rtf <= rtf_edge_fast) return 0;
+    if (rtf < rtf_edge_slow) return 1;
+    return 2;
 }
 
-fn speexCore(ctx: *SpeexCtx, in: []const f32, mid: []f32) void {
-    var f: usize = 0;
-    while (f + 480 <= in.len) : (f += 480) {
-        speex_eng_process(ctx.eng, in[f..][0..480].ptr, mid[f..][0..480].ptr);
+fn latencyPoints(samples: u32) i32 {
+    if (samples <= 512) return 3;
+    if (samples <= 1024) return 2;
+    if (samples <= 2048) return 1;
+    return 0;
+}
+
+fn pointsOf(row: Row) i32 {
+    var points: i32 = 0;
+    if (row.not_chopped) points += 1;
+    if (row.loud_enough) points += 2;
+    if (row.pauses_ok) points += 2;
+    if (row.tail_ok) points += 2;
+    points += latencyPoints(row.latency_samples);
+    points += @as(i32, 2) - @as(i32, row.rtf_bucket);
+    return points;
+}
+
+/// Fix the environment to the shipped single-threaded configuration so a
+/// user's shell cannot change what bench measures. Every NEARMIC_* knob
+/// read on the engine-open path must be unset here: voice.Post.init
+/// (voice.zig) reads the EQ/leveler/gate overrides, engines.zig reads
+/// NEARMIC_NO_POST and NEARMIC_DF_ATTEN_DB, and localvqe.zig lets
+/// NEARMIC_LOCALVQE_LIB flip engine availability (and so the row set).
+fn pinEnv() void {
+    _ = setenv("DF_THREADS", "1", 1);
+    _ = unsetenv("NEARMIC_NO_POST");
+    _ = unsetenv("NEARMIC_DF_ATTEN_DB");
+    _ = unsetenv("NEARMIC_EQ");
+    _ = unsetenv("NEARMIC_TRIM_DB");
+    _ = unsetenv("NEARMIC_LIFT_DB");
+    _ = unsetenv("NEARMIC_LVL_SLOW_S");
+    _ = unsetenv("NEARMIC_LVL_TARGET_DB");
+    _ = unsetenv("NEARMIC_NO_GATE");
+    _ = unsetenv("NEARMIC_GATE_HOLD_MS");
+    _ = unsetenv("NEARMIC_GATE_RELEASE_MS");
+    _ = unsetenv("NEARMIC_GATE_DB");
+    _ = unsetenv("NEARMIC_LOCALVQE_LIB");
+}
+
+fn processAll(slot: *engines.Slot, input: []const f32, output: []f32) void {
+    var offset: usize = 0;
+    while (offset + dsp.hop <= input.len) : (offset += dsp.hop) {
+        slot.process(input[offset..][0..dsp.hop], output[offset..][0..dsp.hop]);
     }
 }
 
-fn speexProcess(ptr: *anyopaque, in: []const f32, out: []f32) void {
-    const ctx: *SpeexCtx = @ptrCast(@alignCast(ptr));
-    var mid: [3840]f32 = undefined;
-    speexCore(ctx, in, &mid);
-    const n = in.len - (in.len % dsp.hop);
-    ctx.leveler.process(mid[0..n], out[0..n]);
-}
+fn measureEngine(allocator: std.mem.Allocator, name: []const u8, far: Fixture, impulse: []const f32, fixture: FixtureLevels) !Row {
+    // Tail first, on a fresh engine instance, so the speech pass and the RTF
+    // reps cannot leave state in the decay-tail measurement.
+    var imp_slot = try engines.open(allocator, name, .{});
+    defer imp_slot.deinit();
+    imp_slot.setGainDb(0);
+    const imp_out = try allocator.alloc(f32, impulse.len);
+    defer allocator.free(imp_out);
+    processAll(&imp_slot, impulse, imp_out);
+    const tail_pmille = pmilleOf(tailRatio(imp_out, imp_slot.delaySamples()));
 
-fn speexLinear(ptr: *anyopaque, in: []const f32, out: []f32) void {
-    const ctx: *SpeexCtx = @ptrCast(@alignCast(ptr));
-    speexCore(ctx, in, out);
-}
-
-fn measure(allocator: std.mem.Allocator, engine: *Engine, far: Fixture, impulse: []const f32, raw_tail: f32) !Row {
-    const n = far.samples.len - (far.samples.len % engine.block);
+    var slot = try engines.open(allocator, name, .{});
+    defer slot.deinit();
+    slot.setGainDb(0);
+    const n = far.samples.len - (far.samples.len % dsp.hop);
     const output = try allocator.alloc(f32, n);
     defer allocator.free(output);
-    var times = std.ArrayList(u64).init(allocator);
-    defer times.deinit();
 
-    const imp_len = impulse.len - (impulse.len % engine.block);
-    const imp_out = try allocator.alloc(f32, imp_len);
-    defer allocator.free(imp_out);
-    var offset: usize = 0;
-    while (offset < imp_len) : (offset += engine.block) {
-        engine.linear(engine.ctx, impulse[offset .. offset + engine.block], imp_out[offset .. offset + engine.block]);
-    }
-    const tail = tailRatio(imp_out, engine.delay);
-
-    var timer = try std.time.Timer.start();
-    offset = 0;
-    while (offset < n) : (offset += engine.block) {
-        timer.reset();
-        engine.process(engine.ctx, far.samples[offset .. offset + engine.block], output[offset .. offset + engine.block]);
-        try times.append(timer.read());
-    }
-
-    const cpu0 = try procCpuSeconds();
-    var audio_samples: usize = 0;
-    const wall0 = std.time.nanoTimestamp();
-    while (std.time.nanoTimestamp() - wall0 < 1_200_000_000) {
-        offset = 0;
-        while (offset < n) : (offset += engine.block) {
-            engine.process(engine.ctx, far.samples[offset .. offset + engine.block], output[offset .. offset + engine.block]);
-        }
-        audio_samples += n;
-    }
-    const cpu1 = try procCpuSeconds();
-    const audio_seconds = @as(f64, @floatFromInt(audio_samples)) / 48000.0;
-    const cores: f64 = @floatFromInt(try std.Thread.getCpuCount());
-    const cpu = (cpu1 - cpu0) / audio_seconds / cores;
-
+    // Quality pass: the scored output.
+    processAll(&slot, far.samples[0..n], output);
     const skip: usize = 48000 / 2;
-    const speech = maskedRms(output, far.speech, 1, skip, engine.delay);
-    const pause = maskedRms(output, far.speech, 0, skip, engine.delay);
-    const speech_in = maskedRms(far.samples, far.speech, 1, skip, 0);
-    const pause_in = maskedRms(far.samples, far.speech, 0, skip, 0);
-    const speech_db = dbOf(speech);
-    const speech_in_db = dbOf(speech_in);
-    const pause_out_db = dbOf(pause);
-    const pause_in_db = dbOf(pause_in);
+    const delay = slot.delaySamples();
+    const speech_centi = centiOf(dbOf(maskedRms(output, far.speech, 1, skip, delay)));
+    const pause_centi = centiOf(dbOf(maskedRms(output, far.speech, 0, skip, delay)));
 
-    const p99 = percentile(times.items, 0.99);
-    const p99_ms = @as(f64, @floatFromInt(p99)) / 1e6;
-    const block_ms = @as(f64, @floatFromInt(engine.block)) / 48.0;
-    const delay_ms = @as(f64, @floatFromInt(engine.delay)) / 48.0;
-    const loud_err = @abs(speech_db - dsp.target_db);
-    const realtime = p99_ms < block_ms;
-    const cpu_ok = cpu <= 0.05;
-    const not_chopped = speech_db > -36;
-    const loud_enough = loud_err <= 8;
-    const pauses_ok = pause_out_db < -42 or pause_out_db <= pause_in_db + 6;
-    return .{
-        .name = engine.name,
-        .cpu = cpu,
-        .p99_ms = p99_ms,
-        .block_ms = block_ms,
-        .delay_ms = delay_ms,
-        .speech_db = speech_db,
-        .speech_in_db = speech_in_db,
-        .loud_err = loud_err,
-        .pause_in_db = pause_in_db,
-        .pause_out_db = pause_out_db,
-        .tail_ratio = tail,
-        .tail_raw = raw_tail,
-        .pass = realtime and cpu_ok and not_chopped and pauses_ok and loud_enough,
+    // RTF: one warm-up pass discarded, median of five measured passes.
+    // Only the bucket of the median is printed.
+    var rep: usize = 0;
+    while (rep < warmup_reps) : (rep += 1) processAll(&slot, far.samples[0..n], output);
+    var rtfs: [measured_reps]f64 = undefined;
+    const audio_seconds = @as(f64, @floatFromInt(n)) / 48000.0;
+    rep = 0;
+    while (rep < measured_reps) : (rep += 1) {
+        var timer = try std.time.Timer.start();
+        processAll(&slot, far.samples[0..n], output);
+        const seconds = @as(f64, @floatFromInt(timer.read())) / 1e9;
+        rtfs[rep] = seconds / audio_seconds;
+    }
+    std.mem.sort(f64, &rtfs, {}, std.sort.asc(f64));
+    const bucket = rtfBucket(rtfs[measured_reps / 2]);
+
+    var row = Row{
+        .engine = slot.name,
+        .speech_dbfs_centi = speech_centi,
+        .pause_dbfs_centi = pause_centi,
+        .tail_ratio_pmille = tail_pmille,
+        .latency_samples = @intCast(delay),
+        .rtf_bucket = bucket,
+        .pass = false,
+        .points = 0,
+        .not_chopped = speech_centi > -3600,
+        .loud_enough = @abs(speech_centi - target_centi) <= 800,
+        .pauses_ok = pause_centi < -4200 or pause_centi <= fixture.pause_in_centi + 600,
+        .tail_ok = tail_pmille * 10 <= fixture.raw_tail_pmille * 9,
     };
+    row.pass = row.not_chopped and row.loud_enough and row.pauses_ok;
+    row.points = pointsOf(row);
+    return row;
 }
 
-pub fn run(allocator: std.mem.Allocator, writer: anytype) ![]const u8 {
+const target_centi: i32 = -1800;
+
+const FixtureLevels = struct {
+    speech_in_centi: i32,
+    pause_in_centi: i32,
+    raw_tail_pmille: i32,
+};
+
+pub fn run(allocator: std.mem.Allocator, writer: anytype, json: bool) !void {
+    pinEnv();
     var far = try makeFarMic(allocator);
     defer far.deinit();
     const impulse = try makeImpulse(allocator);
     defer allocator.free(impulse);
-    const raw_tail = tailRatio(impulse, 0);
 
-    var zig_plain = ZigCtx{ .chain = dsp.Chain.init(true, false) };
-    var zig_room = ZigCtx{ .chain = dsp.Chain.init(true, true) };
-    var leveler = ZigCtx{ .chain = dsp.Chain.init(false, false) };
-
-    var engines = std.ArrayList(Engine).init(allocator);
-    defer engines.deinit();
-    try engines.append(.{
-        .name = "leveler",
-        .block = dsp.hop,
-        .delay = 0,
-        .ctx = &leveler,
-        .deinit = zigDeinit,
-        .process = zigProcess,
-        .linear = zigLinear,
-    });
-    try engines.append(.{
-        .name = "dsp",
-        .block = dsp.hop,
-        .delay = dsp.hop,
-        .ctx = &zig_plain,
-        .deinit = zigDeinit,
-        .process = zigProcess,
-        .linear = zigLinear,
-    });
-    try engines.append(.{
-        .name = "dsp-dereverb",
-        .block = dsp.hop,
-        .delay = dsp.hop,
-        .ctx = &zig_room,
-        .deinit = zigDeinit,
-        .process = zigProcess,
-        .linear = zigLinear,
-    });
-
-    var speex_ctx: SpeexCtx = undefined;
-    if (options.with_speex) {
-        const eng = speex_eng_new(1) orelse return error.SpeexInit;
-        speex_ctx = .{ .eng = eng, .leveler = dsp.Chain.init(false, false) };
-        try engines.append(.{
-            .name = "speex-dereverb",
-            .block = 3840,
-            .delay = 480,
-            .ctx = &speex_ctx,
-            .deinit = speexDeinit,
-            .process = speexProcess,
-            .linear = speexLinear,
-        });
-    }
-    defer if (options.with_speex) speex_eng_free(speex_ctx.eng);
+    const skip: usize = 48000 / 2;
+    const fixture = FixtureLevels{
+        .speech_in_centi = centiOf(dbOf(maskedRms(far.samples, far.speech, 1, skip, 0))),
+        .pause_in_centi = centiOf(dbOf(maskedRms(far.samples, far.speech, 0, skip, 0))),
+        .raw_tail_pmille = pmilleOf(tailRatio(impulse, 0)),
+    };
 
     var rows = std.ArrayList(Row).init(allocator);
     defer rows.deinit();
-    for (engines.items) |*engine| {
-        try rows.append(try measure(allocator, engine, far, impulse, raw_tail));
+    for (engines.catalog) |spec| {
+        const avail = engines.availability(spec.name);
+        if (!avail.ok) continue;
+        try rows.append(try measureEngine(allocator, spec.name, far, impulse, fixture));
     }
 
-    var passers: usize = 0;
-    var best_tail: f32 = 10;
-    var best_pause_drop: f32 = -100;
-    for (rows.items) |row| {
-        if (!row.pass) continue;
-        passers += 1;
-        if (row.tail_ratio < best_tail) best_tail = row.tail_ratio;
-        const drop = row.pause_in_db - row.pause_out_db;
-        if (drop > best_pause_drop) best_pause_drop = drop;
-    }
-    const room_matters = passers > 0 and best_tail < raw_tail * 0.90;
     var winner: []const u8 = "";
-    var winner_cpu: f64 = 10;
-    var winner_tail: f32 = 10;
-    var winner_loud: f32 = 100;
+    var best: i32 = -1;
+    var total: i32 = 0;
     for (rows.items) |row| {
-        if (!row.pass) continue;
-        const room_close = !room_matters or row.tail_ratio <= best_tail * 1.15;
-        const noise_close = row.pause_in_db - row.pause_out_db >= best_pause_drop - 3;
-        if (!room_close or !noise_close) continue;
-        const cpu_tie = winner.len != 0 and @abs(row.cpu - winner_cpu) <= @max(winner_cpu * 0.10, 0.0002);
-        const better = winner.len == 0 or (!cpu_tie and row.cpu < winner_cpu) or (cpu_tie and row.tail_ratio < winner_tail - 0.005) or (cpu_tie and @abs(row.tail_ratio - winner_tail) <= 0.005 and row.loud_err < winner_loud);
-        if (better) {
-            winner = row.name;
-            winner_cpu = row.cpu;
-            winner_tail = row.tail_ratio;
-            winner_loud = row.loud_err;
+        total += row.points;
+        // Strictly greater keeps the first (catalog-order) row on a tie.
+        if (row.points > best) {
+            best = row.points;
+            winner = row.engine;
         }
     }
 
-    const model = cpuModel();
-    const cores = try std.Thread.getCpuCount();
-    try writer.print("# Bake-off\n\n", .{});
-    try writer.print("Machine: {s}, {d} cores. CPU is process time divided by audio duration divided by core count, so 0.05 is 5% of the whole machine while keeping up with 48 kHz.\n\n", .{ model, cores });
-    try writer.print("Fixture: 4.0 seconds at 48 kHz. Stationary noise at amplitude 0.004, five harmonics in 170 ms bursts, then three echoes at 25 ms, 54 ms, and 100 ms. This is synthetic. It is not a recording of a Comica VM40.\n\n", .{});
-    try writer.print("A row passes only when every gate holds: p99 block time is under the block duration, CPU is at or under 0.05, speech RMS is above -36 dBFS, speech RMS is within 8 dB of -18 dBFS, and pause RMS does not rise more than 6 dB.\n\n", .{});
-    try writer.print("Raw impulse tail ratio: {d:.3}\n\n", .{raw_tail});
-    try writer.print("| engine | pass | cpu | x realtime | p99 ms | block ms | delay ms | speech in | speech out | loudness error | pause in | pause out | tail ratio |\n", .{});
-    try writer.print("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n", .{});
+    if (json) {
+        var json_rows = std.ArrayList(JsonRow).init(allocator);
+        defer json_rows.deinit();
+        for (rows.items) |row| {
+            try json_rows.append(.{
+                .engine = row.engine,
+                .speech_dbfs_centi = row.speech_dbfs_centi,
+                .pause_dbfs_centi = row.pause_dbfs_centi,
+                .tail_ratio_pmille = row.tail_ratio_pmille,
+                .latency_samples = row.latency_samples,
+                .rtf_bucket = row.rtf_bucket,
+                .pass = row.pass,
+                .total = row.points,
+            });
+        }
+        const report = JsonReport{
+            .fixture_seed = fixture_seed,
+            .engines = json_rows.items,
+            .winner = winner,
+            .overall_total = total,
+        };
+        try std.json.stringify(report, .{}, writer);
+        try writer.writeAll("\n");
+        return;
+    }
+
+    try writer.print("# NearMic bench\n\n", .{});
+    try writer.print("Deterministic integer points for every engine linked into this binary. Fixtures are generated in-process from seed {d}: 4.0 s at 48 kHz (stationary noise at amplitude 0.004, five harmonics in 170 ms bursts, three echoes at 25, 54 and 100 ms) and a deterministic impulse. Nothing here is a recording.\n\n", .{fixture_seed});
+    try writer.print("Every scored number is bit-exact or bucketed: speech and pause levels are rounded once to centi-dB, the decay-tail ratio once to per-mille, latency is the engine-table algorithmic delay in samples (frame buffering + model delay + the 256-sample voice-post look-ahead when the engine ships one), and the realtime factor is the median of {d} passes (after {d} warm-up) mapped into buckets at {d:.2} and {d:.2}. No clock, core count, hostname or timing gate feeds a point.\n\n", .{ measured_reps, warmup_reps, rtf_edge_fast, rtf_edge_slow });
+    try writer.print("points = quality (not chopped +1, speech within 8 dB of -18 dBFS +2, pause floor held +2, tail under 90% of the raw tail +2) + latency bucket (<=512 samples +3, <=1024 +2, <=2048 +1) + headroom bucket (2 - rtf bucket). pass is the quality gates only.\n\n", .{});
+    try writer.print("Fixture reference: speech in {d} cB, pause in {d} cB, raw impulse tail {d} pmille.\n\n", .{ fixture.speech_in_centi, fixture.pause_in_centi, fixture.raw_tail_pmille });
+    try writer.print("| engine | pass | points | speech cB | pause cB | tail pmille | latency smp | rtf bucket |\n", .{});
+    try writer.print("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n", .{});
     for (rows.items) |row| {
-        const times = if (row.p99_ms > 0) row.block_ms / row.p99_ms else 0;
-        try writer.print("| {s} | {s} | {d:.4} | {d:.0} | {d:.3} | {d:.3} | {d:.2} | {d:.1} | {d:.1} | {d:.1} | {d:.1} | {d:.1} | {d:.3} |\n", .{
-            row.name,
+        try writer.print("| {s} | {s} | {d} | {d} | {d} | {d} | {d} | {d} |\n", .{
+            row.engine,
             if (row.pass) "yes" else "no",
-            row.cpu,
-            times,
-            row.p99_ms,
-            row.block_ms,
-            row.delay_ms,
-            row.speech_in_db,
-            row.speech_db,
-            row.loud_err,
-            row.pause_in_db,
-            row.pause_out_db,
-            row.tail_ratio,
+            row.points,
+            row.speech_dbfs_centi,
+            row.pause_dbfs_centi,
+            row.tail_ratio_pmille,
+            row.latency_samples,
+            row.rtf_bucket,
         });
     }
     if (winner.len == 0) {
-        try writer.print("\nWinner: **none**. No row passed every gate.\n\n", .{});
+        try writer.print("\nwinner: none (no engine was available)\n", .{});
     } else {
-        try writer.print("\nWinner: **{s}**\n\n", .{winner});
+        try writer.print("\nwinner: {s} (informational; catalog order breaks ties)\n", .{winner});
     }
-    if (passers == 0) {
-        try writer.print("No passing tail was measured, so the room score did not pick an engine.\n", .{});
-    } else {
-        try writer.print("Best passing tail ratio {d:.3} against raw {d:.3}. The room score {s}, because that tail {s} under 90% of raw. Among passers that stay within 15% of that tail and within 3 dB of the best pause drop, the lowest CPU wins. A CPU gap under 10% (or 0.0002) is a tie, broken by the lower tail ratio and then the smaller loudness error.\n", .{
-            best_tail,
-            raw_tail,
-            if (room_matters) "counts" else "does not decide the pick",
-            if (room_matters) "is" else "is not",
-        });
-    }
-    try writer.print("\n## Not in this binary\n\n", .{});
-    try writer.print("- RNNoise, LocalVQE, and DPDFNet were run on this same fixture. The rows, including DPDFNet's measured realtime factor, are in bench/AI.md. None of those models pass the gates at their native level. A fixed makeup gain makes DPDFNet pass on this clip; that gain is not what the binary ships.\n", .{});
-    try writer.print("- ClearerVoice-Studio was run on CPU PyTorch. FRCRN and MossFormerGAN were slower than the audio. The rows are in bench/AI.md. It is not linked here.\n", .{});
-    return winner;
+    try writer.print("total points: {d}\n", .{total});
 }
 
 fn writeF32(path: []const u8, samples: []const f32) !void {

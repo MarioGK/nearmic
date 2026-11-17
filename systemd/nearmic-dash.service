@@ -1,0 +1,12 @@
+[Unit]
+Description=NearMic Console (local dashboard on 127.0.0.1:8080)
+After=pipewire.service nearmic.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/.local/share/nearmic/dash/nearmic-dash.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

@@ -1,15 +1,12 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
-/// Four-wide f32. On aarch64 this lowers to NEON. On x86-64 it lowers to SSE.
-/// ROCK 4 Plus V1.73 is big.LITTLE (Cortex-A72 + Cortex-A53). Both cores are
-/// ARMv8-A with NEON, so the cross build pins -mcpu=cortex-a53 and this vector
-/// width is legal on either cluster.
+/// Four-wide f32. On x86-64 this lowers to SSE. The width is the portable
+/// baseline for the desktop architecture; no build pins a specific CPU.
 const Vec = @Vector(4, f32);
 
 pub fn compiledSimd() []const u8 {
     return switch (builtin.cpu.arch) {
-        .aarch64 => "neon",
         .x86_64, .x86 => "sse",
         else => "scalar",
     };

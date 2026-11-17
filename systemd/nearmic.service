@@ -1,0 +1,22 @@
+[Unit]
+Description=NearMic virtual microphone (local PipeWire client)
+# NearMic captures the real microphone and publishes the processed "nearmic"
+# source; it only needs PipeWire to be up first, never manages it.
+Wants=pipewire.service
+After=pipewire.service
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/nearmic run
+Restart=always
+RestartSec=2
+# NearMic asks for SCHED_FIFO 10 itself (src/rt.zig) and falls back to plain
+# CFS with a journal notice when the session refuses (src/app.zig). The user
+# manager clamps this limit to the session's hard limit, so it is inert on a
+# stock desktop and needs no system unit or privileges; install the
+# realtime-privileges package (and re-login) to actually get realtime.
+# No negative Nice= here: the user manager cannot set one.
+LimitRTPRIO=95
+
+[Install]
+WantedBy=default.target

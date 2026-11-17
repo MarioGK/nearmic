@@ -18,12 +18,19 @@ jobs:
           curl -fsSL -o /tmp/zig.tar.xz https://ziglang.org/download/0.14.1/zig-x86_64-linux-0.14.1.tar.xz
           sudo tar -C /usr/local -xf /tmp/zig.tar.xz
           echo /usr/local/zig-x86_64-linux-0.14.1 >> "$GITHUB_PATH"
+      # RNNoise only: deepfilter/dpdfnet staging is release-only (network
+      # weight fetch + Rust toolchain). Bench and qa are linkage-honest, so
+      # the CI row set is smaller than the release row set on purpose.
+      - name: Stage RNNoise
+        run: sh scripts/build-rnnoise.sh
       - name: Test
-        run: zig build test
+        run: zig build test -Dbundle=true
       - name: Release binary
         run: |
-          zig build -Doptimize=ReleaseFast
+          zig build -Doptimize=ReleaseFast -Dbundle=true
           sh scripts/check-ldd.sh zig-out/bin/nearmic
           ./zig-out/bin/nearmic qa
-      - name: Bake-off
-        run: zig build bakeoff -Doptimize=ReleaseFast
+      - name: Bench
+        run: |
+          zig build bench -Doptimize=ReleaseFast -Dbundle=true
+          sh scripts/bench-consistency.sh

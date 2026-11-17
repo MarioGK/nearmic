@@ -1,0 +1,37 @@
+# NearMic desktop configuration template.
+# scripts/install-desktop.sh seeds $HOME/.config/nearmic/config.toml from this
+# file and never overwrites an existing config; edit the installed file
+# directly. engine, mode, listen, gain_db, source, threads and cpu_budget
+# reload between audio blocks while `nearmic run` is up, so most changes need
+# no restart. A bad edit is ignored and the previous values stay in effect.
+
+# source is the PipeWire node.name of the real microphone. Empty means
+# whichever source was default when the daemon started; setting it explicitly
+# avoids racing PipeWire on startup. Discover it with either:
+#   wpctl status                                   # Audio -> Sources
+#   wpctl inspect @DEFAULT-SOURCE@ | grep node.name
+#   nearmic doctor
+source = ""
+
+# desktop is the only profile: the local x86_64 machine budget.
+profile = "desktop"
+
+# suppress, bypass, or mute. Bypass and mute keep the active engine's delay.
+# Do not enable the suppressor inside the app too; two denoisers fight.
+mode = "suppress"
+
+# true plays the processed voice to the default speakers. Headphones only.
+listen = false
+
+# DeepFilterNet3 is the desktop default; rnnoise is the lighter fallback.
+# `nearmic qa` says which engines pass on this machine.
+engine = "deepfilter"
+
+# Extra gain in dB after the engine. Leave 0 for deepfilter: the voice.Post
+# leveler already normalises far-field speech level.
+gain_db = 0
+
+# Explicit lines override the profile. Desktop defaults: 2 DSP threads and a
+# 0.25 single-core budget. Leave these commented unless changing the budget.
+# threads = 2
+# cpu_budget = 0.25

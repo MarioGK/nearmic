@@ -2,15 +2,14 @@ const std = @import("std");
 const config = @import("config.zig");
 const dsp = @import("dsp.zig");
 const fifo = @import("fifo.zig");
-const rock = @import("rock.zig");
 const weights = @import("weights.zig");
 const voice = @import("voice.zig");
 const options = @import("build_options");
 
 pub const OpenOptions = struct {
     profile: config.Profile = .desktop,
-    threads: u32 = 1,
-    cpu_budget: f32 = 0.05,
+    threads: u32 = 2,
+    cpu_budget: f32 = 0.25,
 };
 
 pub const Spec = struct {
@@ -132,7 +131,7 @@ pub fn availability(name: []const u8) Availability {
         return .{ .ok = true, .reason = "" };
     }
     if (std.mem.eql(u8, spec.name, "deepfilter")) {
-        if (!options.with_deepfilter) return .{ .ok = false, .reason = "not linked in this build (scripts/build-deepfilter-aarch64.sh)" };
+        if (!options.with_deepfilter) return .{ .ok = false, .reason = "not linked in this build (scripts/build-deepfilter.sh)" };
         return .{ .ok = true, .reason = "" };
     }
     if (std.mem.eql(u8, spec.name, "dpdfnet2") or std.mem.eql(u8, spec.name, "dpdfnet8")) {
@@ -166,7 +165,6 @@ pub fn printList(writer: anytype) !void {
 
 const Kind = union(enum) {
     chain: *dsp.Chain,
-    rock: *rock.Engine,
     speex: *SpeexEng,
     rnnoise: *RnnoiseEng,
     deepfilter: *DfEngine,
@@ -212,10 +210,6 @@ pub const Slot = struct {
         }
         switch (self.kind) {
             .chain => |chain| self.allocator.destroy(chain),
-            .rock => |eng| {
-                eng.deinit();
-                self.allocator.destroy(eng);
-            },
             .speex => |eng| if (comptime options.with_speex) speex_eng_free(eng),
             .rnnoise => |eng| if (comptime options.with_rnnoise) rnnoise_eng_free(eng),
             .deepfilter => |eng| {
@@ -243,11 +237,6 @@ fn processSpeex(ctx: *anyopaque, input: []const f32, output: []f32) void {
     }
     const eng: *SpeexEng = @ptrCast(@alignCast(ctx));
     speex_eng_process(eng, input.ptr, output.ptr);
-}
-
-fn processRock(ctx: *anyopaque, input: []const f32, output: []f32) void {
-    const eng: *rock.Engine = @ptrCast(@alignCast(ctx));
-    eng.process(input, output);
 }
 
 fn processRnnoise(ctx: *anyopaque, input: []const f32, output: []f32) void {
@@ -292,11 +281,6 @@ fn processDpdf(ctx: *anyopaque, input: []const f32, output: []f32) void {
     dpdf_eng_process(eng, input.ptr, output.ptr);
 }
 
-fn useRock(name: []const u8, opts: OpenOptions) bool {
-    if (opts.profile != .rock_pi_plus) return false;
-    return std.mem.eql(u8, name, "dsp") or std.mem.eql(u8, name, "dsp-dereverb");
-}
-
 pub fn open(allocator: std.mem.Allocator, name: []const u8, opts: OpenOptions) !Slot {
     const spec = findSpec(name) orelse return error.UnknownEngine;
     const avail = availability(spec.name);
@@ -312,16 +296,7 @@ pub fn open(allocator: std.mem.Allocator, name: []const u8, opts: OpenOptions) !
         .threads_used = 1,
         .cpu_budget = opts.cpu_budget,
     };
-    if (useRock(spec.name, opts)) {
-        const denoise = true;
-        const dereverb = std.mem.eql(u8, spec.name, "dsp-dereverb");
-        const eng = try rock.Engine.open(allocator, denoise, dereverb, opts.threads, opts.cpu_budget);
-        slot.kind = .{ .rock = eng };
-        slot.threads_used = eng.threadsUsed();
-        slot.adapter.algo_delay = eng.delaySamples();
-        slot.adapter.ctx = eng;
-        slot.adapter.process_frame = processRock;
-    } else if ((comptime options.with_speex) and std.mem.eql(u8, spec.name, "speex-dereverb")) {
+    if ((comptime options.with_speex) and std.mem.eql(u8, spec.name, "speex-dereverb")) {
         const eng = speex_eng_new(1) orelse return error.Unavailable;
         slot.kind = .{ .speex = eng };
         slot.adapter.ctx = eng;

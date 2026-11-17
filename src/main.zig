@@ -21,8 +21,7 @@ fn usage() void {
         \\  nearmic qa
         \\  nearmic fetch [dpdfnet2|dpdfnet8]
         \\  nearmic enhance in.wav out.wav
-        \\  nearmic bench               print the bake-off
-        \\  nearmic bakeoff --write bench/RESULTS.md
+        \\  nearmic bench [--json]      deterministic engine points table
         \\  nearmic fixture DIR         write the shared far-mic files
         \\  nearmic score NAME CPU_S P99_NS BLOCK RATE AUDIO_SAMPLES far.f32 impulse.f32 [--level]
         \\  nearmic doctor
@@ -31,7 +30,7 @@ fn usage() void {
         \\  nearmic listen on|off
         \\  nearmic quit
         \\
-        \\Config is $HOME/.config/nearmic/config.toml. The default engine is dsp-dereverb.
+        \\Config is $HOME/.config/nearmic/config.toml. The default engine is deepfilter.
         \\Turn off the noise suppressor inside Discord or the browser. Two denoisers fight.
         \\listen plays the processed voice to the default speakers. Use headphones.
         \\
@@ -179,20 +178,29 @@ pub fn main() !void {
         try app.enhance(allocator, args[2], args[3]);
         return;
     }
-    if (std.mem.eql(u8, args[1], "bench") or std.mem.eql(u8, args[1], "bakeoff")) {
+    if (std.mem.eql(u8, args[1], "bench")) {
+        var json = false;
+        var write_path: ?[]const u8 = null;
+        var i: usize = 2;
+        while (i < args.len) : (i += 1) {
+            if (std.mem.eql(u8, args[i], "--json")) {
+                json = true;
+            } else if (std.mem.eql(u8, args[i], "--write") and i + 1 < args.len) {
+                write_path = args[i + 1];
+                i += 1;
+            } else {
+                std.debug.print("usage: nearmic bench [--json] [--write FILE]\n", .{});
+                std.process.exit(2);
+            }
+        }
         var body = std.ArrayList(u8).init(allocator);
         defer body.deinit();
-        const winner = try bench.run(allocator, body.writer());
+        try bench.run(allocator, body.writer(), json);
         const stdout = std.io.getStdOut();
         try stdout.writeAll(body.items);
-        if (args.len == 4 and std.mem.eql(u8, args[2], "--write")) {
-            if (std.fs.path.dirname(args[3])) |dir| try std.fs.cwd().makePath(dir);
-            try std.fs.cwd().writeFile(.{ .sub_path = args[3], .data = body.items });
-        }
-        if (!std.mem.eql(u8, winner, app.engineName())) {
-            const shown = if (winner.len == 0) "none" else winner;
-            std.debug.print("measured winner is {s}; this binary ships {s}\n", .{ shown, app.engineName() });
-            std.process.exit(1);
+        if (write_path) |path| {
+            if (std.fs.path.dirname(path)) |dir| try std.fs.cwd().makePath(dir);
+            try std.fs.cwd().writeFile(.{ .sub_path = path, .data = body.items });
         }
         return;
     }

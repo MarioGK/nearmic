@@ -8,24 +8,10 @@ TP=third_party
 mkdir -p "$TP/models" "$TP/rnnoise/include" "$TP/dpdfnet/include" "$TP/fftw"
 
 if [ ! -f "$TP/rnnoise/librnnoise.a" ]; then
-  if [ -f /tmp/librnnoise.a ] && [ -f /tmp/rnnoise/include/rnnoise.h ]; then
-    cp /tmp/librnnoise.a "$TP/rnnoise/librnnoise.a"
-    cp /tmp/rnnoise/include/rnnoise.h "$TP/rnnoise/include/rnnoise.h"
-  else
-    rm -rf "$TP/rnnoise-src"
-    git clone https://github.com/xiph/rnnoise.git "$TP/rnnoise-src"
-    git -C "$TP/rnnoise-src" checkout 70f1d256acd4b34a572f999a05c87bf00b67730d
-    (
-      cd "$TP/rnnoise-src"
-      if [ -f download_model.sh ]; then sh download_model.sh; fi
-      ./autogen.sh
-      ./configure --disable-shared --enable-static CFLAGS="-O3 -mavx2 -mfma"
-      make -j"$(nproc)"
-    )
-    lib=$(find "$TP/rnnoise-src" -name 'librnnoise.a' | head -n 1)
-    cp "$lib" "$TP/rnnoise/librnnoise.a"
-    cp "$TP/rnnoise-src/include/rnnoise.h" "$TP/rnnoise/include/rnnoise.h"
-  fi
+  # The gated single rnnoise build: scripts/build-rnnoise.sh compiles the
+  # ten RNNoise sources natively for x86-64 (AVX2+FMA) with the same toolchain
+  # resolution this repo uses everywhere.
+  sh scripts/build-rnnoise.sh
 fi
 
 if [ ! -f "$TP/dpdfnet/libdpdfnet.a" ]; then

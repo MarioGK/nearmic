@@ -34,12 +34,6 @@ extern fn nm_played_total() u64;
 extern "c" fn dlopen(path: [*:0]const u8, flags: c_int) ?*anyopaque;
 extern "c" fn dlclose(handle: *anyopaque) c_int;
 
-pub fn shippedChain() dsp.Chain {
-    if (std.mem.eql(u8, options.shipped, "dsp-dereverb")) return dsp.Chain.init(true, true);
-    if (std.mem.eql(u8, options.shipped, "leveler")) return dsp.Chain.init(false, false);
-    return dsp.Chain.init(true, false);
-}
-
 pub fn engineName() []const u8 {
     return options.shipped;
 }
@@ -128,8 +122,8 @@ fn runtimeChanged(app: *const App, cfg: config.Config) bool {
     return false;
 }
 
-/// DSP runs here, on this worker and on the rock profile's pool. The PipeWire
-/// callback only copies samples into the ring.
+/// DSP runs here, on this worker thread. The PipeWire callback only copies
+/// samples into the ring.
 fn worker(app: *App) void {
     if (rt.promote(rt.worker_priority)) |err| {
         std.debug.print("nearmic: SCHED_FIFO {d} not granted ({s}); running on CFS\n", .{ rt.worker_priority, @tagName(err) });
@@ -214,7 +208,7 @@ fn worker(app: *App) void {
 
 fn statusText(allocator: std.mem.Allocator, app: *App) ![]u8 {
     const mode: Mode = @enumFromInt(app.mode.load(.acquire));
-    return std.fmt.allocPrint(allocator, "engine={s}\ngain_db={d}\nmode={s}\nlisten={s}\nstreaming={d}\ndelay_samples={d}\nunderruns={d}\ngraph_max_request={d}\nunderrun_missing={d}\nout_fill={d}\nin_fill={d}\nin_total={d}\nout_total={d}\nplayed_total={d}\nsource={s}\nshipped={s}\nprofile={s}\nthreads={d}\ncpu_budget={d:.2}\nsimd={s}\nnpu_invoked=no\n", .{
+    return std.fmt.allocPrint(allocator, "engine={s}\ngain_db={d}\nmode={s}\nlisten={s}\nstreaming={d}\ndelay_samples={d}\nunderruns={d}\ngraph_max_request={d}\nunderrun_missing={d}\nout_fill={d}\nin_fill={d}\nin_total={d}\nout_total={d}\nplayed_total={d}\nsource={s}\nshipped={s}\nprofile={s}\nthreads={d}\ncpu_budget={d:.2}\nsimd={s}\n", .{
         app.slot.name,
         app.gain_db,
         @tagName(mode),
@@ -665,12 +659,6 @@ pub fn runDaemon(allocator: std.mem.Allocator) !void {
         app.cpu_budget,
         hw.simd,
     });
-    if (app.profile == .rock_pi_plus) {
-        std.debug.print("ROCK 4 Plus path: multithreaded CPU/{s}. NPU invoked: no. OpenCL detected: {s}.\n", .{
-            hw.simd,
-            if (hw.opencl) "yes" else "no",
-        });
-    }
     if (restore) |id| {
         defer setDefault(allocator, id);
         serve(&app, server);

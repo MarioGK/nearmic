@@ -1,10 +1,10 @@
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {
-    const target = selectTarget(b);
+    const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
-    const shipped = b.option([]const u8, "engine", "Shipped bake-off engine. The runtime engine comes from config.toml") orelse "dsp-dereverb";
-    const bundle = b.option(bool, "bundle", "Statically link RNNoise and native DPDFNet") orelse false;
+    const shipped = b.option([]const u8, "engine", "Shipped default engine. The runtime engine comes from config.toml") orelse "deepfilter";
+    const bundle = b.option(bool, "bundle", "Statically link RNNoise and DeepFilterNet") orelse false;
 
     const libs = if (bundle) findBundle(b) else Bundle{};
     const exe = addExe(b, target, optimize, "nearmic", shipped, libs);
@@ -23,11 +23,13 @@ pub fn build(b: *std.Build) void {
     linkRuntime(b, tests, shipped, libs);
     b.step("test", "Run unit tests").dependOn(&b.addRunArtifact(tests).step);
 
-    const bake = addExe(b, target, optimize, "nearmic-bakeoff", shipped, .{});
+    // The helper exe keeps the historical nearmic-bakeoff name (bench/EXTERNAL.md
+    // references it); it now runs the deterministic bench in table mode.
+    const bake = addExe(b, target, optimize, "nearmic-bakeoff", shipped, libs);
     const bake_run = b.addRunArtifact(bake);
-    bake_run.addArgs(&.{ "bakeoff", "--write", "bench/RESULTS.md" });
+    bake_run.addArgs(&.{ "bench", "--write", "bench/RESULTS.md" });
     bake_run.setCwd(.{ .cwd_relative = b.build_root.path orelse "." });
-    b.step("bakeoff", "Run the bake-off and write bench/RESULTS.md").dependOn(&bake_run.step);
+    b.step("bench", "Run nearmic bench and write bench/RESULTS.md").dependOn(&bake_run.step);
 
     const ldd = b.addSystemCommand(&.{ "sh", "-c", "ldd zig-out/bin/nearmic | awk 'NR>0 {print}'" });
     ldd.step.dependOn(b.getInstallStep());
@@ -85,9 +87,8 @@ fn findBundle(b: *std.Build) Bundle {
     const deepfilter_a = firstExisting(&.{
         b.pathFromRoot("third_party/deepfilter/libdf.a"),
     });
-    // Either neural backend is enough. DPDFNet's shipped native runtime is
-    // x86-64 AVX2 assembly, so an aarch64 bundle links RNNoise only.
-    if (rnnoise_a == null and dpdf_a == null) {
+    // Either neural backend is enough for a bundle.
+    if (rnnoise_a == null and dpdf_a == null and deepfilter_a == null) {
         std.debug.print(
             \\-Dbundle=true found neither RNNoise nor native DPDFNet.
             \\Looked in third_party/ and /tmp. Run scripts/bundle.sh first.
@@ -164,26 +165,6 @@ fn addExe(
     return exe;
 }
 
-fn selectTarget(b: *std.Build) std.Build.ResolvedTarget {
-    const selected = b.standardTargetOptions(.{});
-    if (selected.result.cpu.arch != .aarch64) return selected;
-    switch (selected.query.cpu_model) {
-        .explicit, .native, .baseline => return selected,
-        .determined_by_arch_os => {},
-    }
-    // ROCK 4 Plus V1.73 is RK3399: Cortex-A72 + Cortex-A53. cortex-a53 is the
-    // ISA both clusters can run, and it has NEON. -Dcpu= still overrides this.
-    var query = selected.query;
-    query.cpu_model = .{ .explicit = &std.Target.aarch64.cpu.cortex_a53 };
-    return b.resolveTargetQuery(query);
-}
-
-fn mcpuFlag(b: *std.Build, target: std.Build.ResolvedTarget) ?[]const u8 {
-    if (target.result.cpu.arch != .aarch64) return null;
-    const llvm = target.result.cpu.model.llvm_name orelse "cortex-a53";
-    return std.fmt.allocPrint(b.allocator, "-mcpu={s}", .{llvm}) catch "-mcpu=cortex-a53";
-}
-
 fn linkRuntime(
     b: *std.Build,
     step: *std.Build.Step.Compile,
@@ -204,22 +185,16 @@ fn linkRuntime(
         step.linkSystemLibrary("m");
         step.linkSystemLibrary("dl");
     }
-    var c_flags = std.ArrayList([]const u8).init(b.allocator);
-    c_flags.appendSlice(&.{ "-std=c11", "-D_GNU_SOURCE", "-Wall" }) catch @panic("oom");
-    if (mcpuFlag(b, target)) |flag| c_flags.append(flag) catch @panic("oom");
     step.addIncludePath(.{ .cwd_relative = "/usr/include/pipewire-0.3" });
     step.addIncludePath(.{ .cwd_relative = "/usr/include/spa-0.2" });
     step.addCSourceFile(.{
         .file = b.path("src/c/pw_glue.c"),
-        .flags = c_flags.items,
+        .flags = &.{ "-std=c11", "-D_GNU_SOURCE", "-Wall" },
     });
     if (host_speex) {
-        var speex_flags = std.ArrayList([]const u8).init(b.allocator);
-        speex_flags.append("-std=c11") catch @panic("oom");
-        if (mcpuFlag(b, target)) |flag| speex_flags.append(flag) catch @panic("oom");
         step.addCSourceFile(.{
             .file = b.path("src/c/speex_eng.c"),
-            .flags = speex_flags.items,
+            .flags = &.{"-std=c11"},
         });
         step.addObjectFile(.{ .cwd_relative = "/usr/lib/x86_64-linux-gnu/libspeexdsp.a" });
     }

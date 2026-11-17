@@ -2,11 +2,11 @@ const std = @import("std");
 
 /// Fractional-rate sample-rate converter for the worker.
 ///
-/// The Maono capture clock and the UAC2 gadget clock are not the same
-/// oscillator. On this board PipeWire delivers about 47,761 capture samples
-/// per second while the gadget sink consumes 48,006, a 0.5% deficit that
-/// drains any fixed jitter buffer within minutes. Because NearMic copies
-/// samples through its own ring, PipeWire cannot absorb that ratio for us.
+/// The capture source's clock and NearMic's published source clock are not
+/// the same oscillator: two independent devices drift by a fraction of a
+/// percent, which drains any fixed jitter buffer within minutes. Because
+/// NearMic copies samples through its own ring, PipeWire cannot absorb that
+/// ratio for us.
 ///
 /// This converter pulls `ratio` input samples per output sample. A slow
 /// servo (in app.zig) steers the ratio around 1.0 from the output-ring fill,
@@ -76,7 +76,7 @@ pub const Asrc = struct {
             const i: usize = @intFromFloat(@floor(self.pos));
             const t: f32 = @floatCast(self.pos - @floor(self.pos));
             // canRead() guarantees this; the check keeps a logic error from
-            // turning into an out-of-bounds read on a 24/7 appliance.
+            // turning into an out-of-bounds read in a long-running daemon.
             if (i < 1 or i + 2 >= self.len) {
                 s.* = 0;
                 self.pos += self.ratio;

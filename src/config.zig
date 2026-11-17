@@ -3,35 +3,29 @@ const toml = @import("toml.zig");
 
 pub const Mode = enum(u8) { suppress, bypass, mute };
 
-pub const Profile = enum { desktop, rock_pi_plus };
+pub const Profile = enum { desktop };
 
 pub fn parseProfile(text: []const u8) ?Profile {
     if (std.mem.eql(u8, text, "desktop")) return .desktop;
-    if (std.mem.eql(u8, text, "rock-pi-plus")) return .rock_pi_plus;
     return null;
 }
 
 pub fn profileName(profile: Profile) []const u8 {
     return switch (profile) {
         .desktop => "desktop",
-        .rock_pi_plus => "rock-pi-plus",
     };
 }
 
 pub const default_text =
     \\# NearMic reads this file from $HOME/.config/nearmic/config.toml.
-    \\# engine, mode, listen, gain_db, profile, threads, and cpu_budget reload
+    \\# engine, mode, listen, gain_db, threads, and cpu_budget reload
     \\# between audio blocks while nearmic run is up. The thread pool is rebuilt
     \\# then. A bad edit is ignored and the previous values stay in effect.
     \\# source is the PipeWire node.name of the real microphone. Empty means
     \\# whichever source was the default when the daemon started. A new source
     \\# is used the next time the daemon starts, so it does not race PipeWire.
-    \\# profile selects the machine budget. desktop keeps the bake-off gate:
-    \\# cpu_budget 0.05 and one DSP thread, engine dsp-dereverb.
-    \\# rock-pi-plus is the Radxa ROCK 4 Plus V1.73 (Rockchip OP1 / RK3399:
-    \\# 2x Cortex-A72 + 4x Cortex-A53, Mali-T860MP4, no RKNPU). It sets
-    \\# cpu_budget to 0.90 and threads to 0, which means every core, never
-    \\# more than nproc. The PipeWire callback still only moves samples.
+    \\# profile selects the machine budget. desktop is the normal desktop
+    \\# budget: 2 DSP threads and a 0.25 cpu_budget ceiling.
     \\# An explicit threads or cpu_budget line overrides the profile.
     \\# threads applies between blocks; you do not need to restart for it.
     \\profile = "desktop"
@@ -44,25 +38,25 @@ pub const default_text =
     \\# true plays the processed voice to the default speakers. Headphones only.
     \\listen = false
     \\
-    \\# Runtime engine. The bake-off winner, and the default here, is dsp-dereverb.
-    \\# leveler, dsp, dsp-dereverb, speex-dereverb,
-    \\# rnnoise, dpdfnet2, dpdfnet8,
-    \\# localvqe-v1.2, localvqe-v1.3,
-    \\# mossformer2-48k, frcrn-16k, mossformer-gan-16k
-    \\engine = "dsp-dereverb"
+    \\# Runtime engine. The default is deepfilter (DeepFilterNet3, full-band
+    \\# 48 kHz, linked by -Dbundle). rnnoise is the fallback; leveler, dsp,
+    \\# dsp-dereverb are the built-in Zig engines; speex-dereverb, dpdfnet2,
+    \\# dpdfnet8, localvqe-v1.2, localvqe-v1.3, mossformer2-48k, frcrn-16k and
+    \\# mossformer-gan-16k are selectable when linked or installed.
+    \\engine = "deepfilter"
     \\
-    \\# Extra gain in dB after the engine. Leave this at 0 for dsp-dereverb.
-    \\# On the synthetic fixture DPDFNet8 leaves speech near -32 dBFS. About +6 dB
-    \\# brings that model inside the loudness gate. It does not replace dsp-dereverb.
+    \\# Extra gain in dB after the engine. Leave this at 0 for deepfilter: the
+    \\# voice post chain (EQ, speech gate, gain rider, limiter) levels speech
+    \\# on its own.
     \\gain_db = 0
     \\
     \\# threads = 0 uses every core and is capped at nproc. Leave this commented
-    \\# to take the profile default: 1 on desktop, every core on rock-pi-plus.
-    \\# threads = 1
+    \\# to take the profile default: 2.
+    \\# threads = 2
     \\
     \\# cpu_budget is the fraction of the machine the worker may use. It is a
-    \\# ceiling, not a spin. desktop is 0.05. rock-pi-plus is 0.90.
-    \\# cpu_budget = 0.05
+    \\# ceiling, not a spin. The desktop default is 0.25.
+    \\# cpu_budget = 0.25
     \\
 ;
 
@@ -73,8 +67,8 @@ pub const Config = struct {
     engine: []u8,
     gain_db: f32,
     profile: Profile = .desktop,
-    threads: u32 = 1,
-    cpu_budget: f32 = 0.05,
+    threads: u32 = 2,
+    cpu_budget: f32 = 0.25,
     threads_explicit: bool = false,
     budget_explicit: bool = false,
     allocator: std.mem.Allocator,
@@ -87,16 +81,14 @@ pub const Config = struct {
     pub fn effectiveThreads(self: Config) u32 {
         if (self.threads_explicit) return self.threads;
         return switch (self.profile) {
-            .desktop => 1,
-            .rock_pi_plus => 0,
+            .desktop => 2,
         };
     }
 
     pub fn effectiveBudget(self: Config) f32 {
         if (self.budget_explicit) return self.cpu_budget;
         return switch (self.profile) {
-            .desktop => 0.05,
-            .rock_pi_plus => 0.90,
+            .desktop => 0.25,
         };
     }
 
@@ -127,11 +119,11 @@ pub fn defaults(allocator: std.mem.Allocator) !Config {
         .source = try allocator.dupe(u8, ""),
         .mode = .suppress,
         .listen = false,
-        .engine = try allocator.dupe(u8, "dsp-dereverb"),
+        .engine = try allocator.dupe(u8, "deepfilter"),
         .gain_db = 0,
         .profile = .desktop,
-        .threads = 1,
-        .cpu_budget = 0.05,
+        .threads = 2,
+        .cpu_budget = 0.25,
         .threads_explicit = false,
         .budget_explicit = false,
         .allocator = allocator,
@@ -216,7 +208,7 @@ fn overlay(allocator: std.mem.Allocator, doc: *toml.Document, next: *Config) !?[
     };
     if (doc.get("profile")) |value| switch (value) {
         .string => |s| next.profile = parseProfile(s) orelse {
-            return try allocator.dupe(u8, "config.toml: profile must be desktop or rock-pi-plus");
+            return try allocator.dupe(u8, "config.toml: profile must be desktop");
         },
         else => return try typeMsg(allocator, "profile"),
     };
@@ -315,44 +307,36 @@ test "default text loads the shipped engine" {
             return error.BadDefault;
         },
         .ok => |cfg| {
-            try std.testing.expectEqualStrings("dsp-dereverb", cfg.engine);
+            try std.testing.expectEqualStrings("deepfilter", cfg.engine);
             try std.testing.expectEqual(Mode.suppress, cfg.mode);
             try std.testing.expect(!cfg.listen);
             try std.testing.expectApproxEqAbs(@as(f32, 0), cfg.gain_db, 0.0001);
             try std.testing.expectEqualStrings("", cfg.source);
             try std.testing.expectEqual(Profile.desktop, cfg.profile);
-            try std.testing.expectEqual(@as(u32, 1), cfg.effectiveThreads());
-            try std.testing.expectApproxEqAbs(@as(f32, 0.05), cfg.effectiveBudget(), 0.0001);
+            try std.testing.expectEqual(@as(u32, 2), cfg.effectiveThreads());
+            try std.testing.expectApproxEqAbs(@as(f32, 0.25), cfg.effectiveBudget(), 0.0001);
         },
     }
 }
 
-test "rock-pi-plus profile allows every core and a 0.90 budget" {
+test "the retired rock-pi-plus profile is rejected" {
     var loaded = try load(std.testing.allocator, "profile = \"rock-pi-plus\"\n");
-    defer switch (loaded) {
-        .ok => |*cfg| cfg.deinit(),
-        .err => |msg| std.testing.allocator.free(msg),
-    };
     switch (loaded) {
-        .err => |msg| {
-            std.debug.print("{s}\n", .{msg});
-            return error.BadProfile;
+        .ok => |*cfg| {
+            cfg.deinit();
+            return error.ShouldFail;
         },
-        .ok => |cfg| {
-            try std.testing.expectEqualStrings("dsp-dereverb", cfg.engine);
-            try std.testing.expectEqual(Profile.rock_pi_plus, cfg.profile);
-            try std.testing.expectEqual(@as(u32, 0), cfg.effectiveThreads());
-            try std.testing.expectApproxEqAbs(@as(f32, 0.90), cfg.effectiveBudget(), 0.0001);
-            try std.testing.expect(!cfg.threads_explicit);
-            try std.testing.expect(!cfg.budget_explicit);
+        .err => |msg| {
+            defer std.testing.allocator.free(msg);
+            try std.testing.expect(std.mem.indexOf(u8, msg, "profile must be desktop") != null);
         },
     }
 }
 
-test "explicit threads and cpu_budget override the rock profile" {
+test "explicit threads and cpu_budget override the desktop profile" {
     const text =
-        \\profile = "rock-pi-plus"
-        \\threads = 2
+        \\profile = "desktop"
+        \\threads = 4
         \\cpu_budget = 0.40
         \\
     ;
@@ -364,7 +348,7 @@ test "explicit threads and cpu_budget override the rock profile" {
     switch (loaded) {
         .err => return error.BadOverride,
         .ok => |cfg| {
-            try std.testing.expectEqual(@as(u32, 2), cfg.effectiveThreads());
+            try std.testing.expectEqual(@as(u32, 4), cfg.effectiveThreads());
             try std.testing.expectApproxEqAbs(@as(f32, 0.40), cfg.effectiveBudget(), 0.0001);
         },
     }
@@ -396,7 +380,7 @@ test "patch file keeps comments" {
     try patchFile(std.testing.allocator, path, "engine", "\"dsp\"");
     const text = try std.fs.cwd().readFileAlloc(std.testing.allocator, path, 64 * 1024);
     defer std.testing.allocator.free(text);
-    try std.testing.expect(std.mem.indexOf(u8, text, "About +6 dB") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "voice post chain") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "engine = \"dsp\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "gain_db = 0") != null);
 }

@@ -72,8 +72,8 @@ pub const Post = struct {
     /// Equaliser, as "kind:freq[:q]:gain" items: hp:FREQ, ls:FREQ:GAIN_DB,
     /// hs:FREQ:GAIN_DB, pk:FREQ:Q:GAIN_DB. NEARMIC_EQ replaces it.
     ///
-    /// The default is fitted to the operator's far microphone (Comica VM40 on
-    /// a Maono interface, about arm's length and more): after DeepFilterNet
+    /// The default is fitted to the far microphone this chain was tuned on
+    /// (Comica VM40, about arm's length and more): after DeepFilterNet
     /// its long-term spectrum, against the Byrne et al. (1994) spectrum of
     /// normal close speech, is 6-10 dB short at 125-250 Hz (no proximity
     /// effect: thin, "far"), 5-8 dB hot at 1-2 kHz (boxy, nasal) and 5-12 dB

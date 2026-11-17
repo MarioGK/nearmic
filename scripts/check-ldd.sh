@@ -8,6 +8,7 @@ ldd "$bin" | awk '
   /libm\.so/ { next }
   /libpthread\.so/ { next }
   /libdl\.so/ { next }
+  /libgcc_s\.so/ { next }
   { print; bad = 1 }
   END { if (bad) exit 1 }
 '
