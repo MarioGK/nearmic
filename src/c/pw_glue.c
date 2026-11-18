@@ -65,6 +65,7 @@ static atomic_ullong missing_total;
 static atomic_uint refill_request;
 static atomic_ullong in_total;
 static atomic_ullong out_total;
+static atomic_ullong served_total;
 static atomic_ullong played_total;
 static atomic_uint node_id;
 static int listen_wanted;
@@ -228,16 +229,35 @@ static void fill_output(struct pw_stream *stream, struct Ring *ring, int count_u
     if (n > atomic_load_explicit(&max_request, memory_order_relaxed)) {
         atomic_store_explicit(&max_request, n, memory_order_relaxed);
     }
-    uint32_t got = ring_read(ring, dst, n);
-    if (count_underrun) atomic_fetch_add_explicit(&played_total, n, memory_order_relaxed);
-    if (got < n) {
-        if (count_underrun) {
+    uint32_t got;
+    if (!count_underrun) {
+        /* Listen path: one consumer, drains the ring directly. */
+        got = ring_read(ring, dst, n);
+    } else {
+        /* Source path: fan out to every consumer. The ring is a single
+           timeline, so it may only advance as far as the worker has
+           produced (out_total plus the startup prefill). A consumer that
+           asks past that frontier - a second app on the same cycle, or a
+           buffer with no requested size - gets the tail sample repeated
+           instead of draining the reserve and starving every other
+           consumer behind it. Only an empty ring below the frontier is a
+           true producer stall and counts as an underrun. */
+        uint64_t produced = atomic_load_explicit(&out_total, memory_order_acquire) + OUT_PREFILL;
+        uint64_t served = atomic_load_explicit(&served_total, memory_order_relaxed);
+        uint64_t room = produced > served ? produced - served : 0;
+        uint32_t take = room < n ? (uint32_t)room : n;
+        got = ring_read(ring, dst, take);
+        atomic_fetch_add_explicit(&served_total, got, memory_order_relaxed);
+        if (got < take) {
             atomic_fetch_add_explicit(&underrun_count, 1, memory_order_relaxed);
             atomic_fetch_add_explicit(&missing_total, n - got, memory_order_relaxed);
             /* Ask the single ring writer (the DSP worker) to restore a small
                jitter reserve. Writing here would make the ring multi-producer. */
             atomic_store_explicit(&refill_request, REFILL, memory_order_release);
         }
+    }
+    if (count_underrun) atomic_fetch_add_explicit(&played_total, n, memory_order_relaxed);
+    if (got < n) {
         float fill = got ? dst[got - 1] : 0;
         for (uint32_t i = got; i < n; i++) dst[i] = fill;
     }
