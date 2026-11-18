@@ -88,6 +88,22 @@ canvas { width: 100%; flex: 1; min-height: 24px; display: block; }
 .chips { display: flex; flex-wrap: wrap; gap: 5px; overflow: auto; }
 .chip { font: 11px var(--mono); padding: 2px 7px; border-radius: 4px; background: var(--panel-2); border-left: 3px solid var(--faint); white-space: nowrap; }
 .chip.ok { border-color: var(--ok); } .chip.bad { border-color: var(--bad); color: var(--bad); } .chip.warn { border-color: var(--warn); }
+
+/* microphone A/B test */
+.mt-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+button.mt {
+  font: 600 12px var(--sans); color: var(--fg); background: var(--panel-2);
+  border: 1px solid var(--line); border-radius: 6px; padding: 7px 12px; cursor: pointer;
+}
+button.mt:hover { border-color: var(--accent); }
+button.mt:disabled { opacity: .45; cursor: wait; }
+button.mt.rec { color: var(--accent); border-color: var(--accent); animation: mtblink 1s infinite; }
+@keyframes mtblink { 50% { opacity: .55; } }
+.mt-two { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; min-height: 0; }
+.mt-side { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.mt-side b { font-size: 12px; color: var(--dim); font-weight: 600; }
+.mt-side audio { width: 100%; height: 34px; }
+.mt-none { color: var(--faint); font: 11px var(--mono); padding: 8px 0; }
 #stale { display: none; color: var(--bad); font-weight: 600; }
 body.stale #stale { display: inline; }
 body.stale main { opacity: .55; }
@@ -167,6 +183,29 @@ body.stale main { opacity: .55; }
       <span class="node">NearMic <em id="path-engine"></em></span><span class="arrow" id="a-mic">──▶</span>
       <span class="node">apps <em>nearmic source</em></span>
     </div>
+  </section>
+
+  <section class="wide">
+    <h2>Microphone A/B test <em id="mt-state">record both, then play them back</em></h2>
+    <div class="mt-btns">
+      <button class="mt" id="mt-btn-nm">● Record 5 s — with NearMic</button>
+      <button class="mt" id="mt-btn-raw">● Record 5 s — raw microphone</button>
+    </div>
+    <div class="mt-two">
+      <div class="mt-side"><b>with NearMic</b><div class="mt-none" id="mt-none-nm">no take yet</div>
+        <audio id="mt-a-nm" controls preload="none" hidden></audio>
+        <dl class="kv" style="font-size:11px" id="mt-kv-nm" hidden>
+          <dt>peak</dt><dd id="mt-peak-nm">–</dd><dt>rms</dt><dd id="mt-rms-nm">–</dd><dt>length</dt><dd id="mt-dur-nm">–</dd>
+        </dl>
+      </div>
+      <div class="mt-side"><b>raw microphone</b><div class="mt-none" id="mt-none-raw">no take yet</div>
+        <audio id="mt-a-raw" controls preload="none" hidden></audio>
+        <dl class="kv" style="font-size:11px" id="mt-kv-raw" hidden>
+          <dt>peak</dt><dd id="mt-peak-raw">–</dd><dt>rms</dt><dd id="mt-rms-raw">–</dd><dt>length</dt><dd id="mt-dur-raw">–</dd>
+        </dl>
+      </div>
+    </div>
+    <div class="dim" id="mt-hint">Say the same sentence twice, the same way. Compare the two takes: NearMic should sound closer and cleaner, with the room gone.</div>
   </section>
 
   <section class="wide">
@@ -338,6 +377,51 @@ async function tickLevels() {
   spark("c-lvl", [{data: hist.ll, color: css("--ok"), fill: 1}], {min: -70, max: 0});
 }
 tick(); setInterval(tick, 1000); setInterval(tickLevels, 150);
+
+// ------------------------------------------------------- mic A/B test
+let mtBusy = false, mtTs = {nearmic: 0, raw: 0};
+function mtShow(src, take) {
+  const key = src === "raw" ? "raw" : "nm";   // element ids use -nm / -raw
+  if (!take || take.error) {
+    set("mt-none-" + key, take && take.error ? take.error : "no take yet");
+    return;
+  }
+  if (take.ts === mtTs[src]) return;
+  mtTs[src] = take.ts;
+  $("mt-none-" + key).hidden = true;
+  const a = $("mt-a-" + key); a.hidden = false; a.src = `/mictest/play/${src}?t=${take.ts}`;
+  const kv = $("mt-kv-" + key); kv.hidden = false;
+  set("mt-peak-" + key, take.peak.toFixed(1) + " dBFS");
+  set("mt-rms-" + key, take.rms.toFixed(1) + " dBFS");
+  set("mt-dur-" + key, take.dur.toFixed(1) + " s");
+}
+async function mtPoll() {
+  try {
+    const r = await fetch("/mictest/status", {cache: "no-store"}); const d = await r.json();
+    mtShow("nearmic", (d.takes || {}).nearmic);
+    mtShow("raw", (d.takes || {}).raw);
+    const btn = document.querySelectorAll("button.mt");
+    if (d.busy !== mtBusy) {
+      mtBusy = d.busy;
+      btn.forEach(b => b.disabled = mtBusy);
+      set("mt-state", mtBusy ? "recording " + (d.src === "raw" ? "raw" : "with NearMic") + " — speak now…" : "done — press play on both");
+      $("mt-btn-nm").classList.toggle("rec", mtBusy && d.src === "nearmic");
+      $("mt-btn-raw").classList.toggle("rec", mtBusy && d.src === "raw");
+    }
+  } catch (e) {}
+}
+async function mtStart(src) {
+  if (mtBusy) return;
+  try {
+    const r = await fetch(`/mictest/start?src=${src}`);
+    const d = await r.json();
+    if (!r.ok) { set("mt-state", d.error || "failed"); return; }
+    set("mt-state", "recording " + (src === "nm" ? "with NearMic" : "raw") + " — speak now…");
+  } catch (e) { set("mt-state", "failed: " + e); }
+}
+$("mt-btn-nm").onclick = () => mtStart("nearmic");
+$("mt-btn-raw").onclick = () => mtStart("raw");
+setInterval(mtPoll, 500);
 </script>
 </body>
 </html>
