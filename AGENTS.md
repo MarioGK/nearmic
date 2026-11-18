@@ -70,9 +70,14 @@ scripts/build-rnnoise.sh
 # into the static library so no model file is needed at runtime
 scripts/build-deepfilter.sh
 
-~/.local/share/nearmic-tools/zig-x86_64-linux-0.14.1/zig build test -Dbundle=true
-~/.local/share/nearmic-tools/zig-x86_64-linux-0.14.1/zig build -Doptimize=ReleaseFast -Dbundle=true
+~/.local/share/nearmic-tools/zig-x86_64-linux-0.14.1/zig build test -Dbundle=true -Dcpu=x86_64_v3
+~/.local/share/nearmic-tools/zig-x86_64-linux-0.14.1/zig build -Doptimize=ReleaseFast -Dbundle=true -Dcpu=x86_64_v3
 ```
+
+`-Dcpu=x86_64_v3` pins the AVX2+FMA baseline (this machine is znver3; the
+staged RNNoise is already built for it). `nearmic doctor` reports `simd=avx2`
+on that build. Regenerate the bench with the same flag:
+`zig build bench -Dbundle=true -Dcpu=x86_64_v3`.
 
 - `scripts/build-rnnoise.sh` compiles the ten RNNoise sources for x86-64-v3
   (AVX2+FMA) and stages `third_party/rnnoise/{librnnoise.a,include/rnnoise.h}`.
@@ -90,11 +95,18 @@ scripts/build-deepfilter.sh
 
 ## Install
 
+Two equivalent ways, both idempotent, per-user, no root:
+
 ```sh
-scripts/install-desktop.sh
+zig-out/bin/nearmic install     # everything is inside the binary
+scripts/install-desktop.sh      # from the repository tree
 ```
 
-Idempotent, per-user, no root. It installs:
+`nearmic install` (and its alias `nearmic setup`) carries the dashboard, both
+user units and the config template compiled into the binary
+(`build.zig` embeds `dash/`, `systemd/` and `config/nearmic-config.toml` via
+the `nearmic_assets` module), so the built executable alone can install the
+whole stack. Either way the install is:
 
 | Source | Destination |
 | --- | --- |
@@ -103,14 +115,11 @@ Idempotent, per-user, no root. It installs:
 | `dash/*` | `~/.local/share/nearmic/dash/` |
 | `config/nearmic-config.toml` | `~/.config/nearmic/config.toml` (seeded once, **never overwritten**) |
 
-then runs `systemctl --user daemon-reload` and `enable --now` on both units.
-It refuses to install anything that is not an x86_64 ELF binary, so a stale
-cross build in `zig-out/` cannot land in PATH.
-
-Do **not** use `nearmic setup` on this machine: it writes its own leaner
-`~/.config/systemd/user/nearmic.service` from `src/install.zig` (no
-`Restart=always`, no `LimitRTPRIO`, no dashboard unit). Use
-`scripts/install-desktop.sh`.
+then `systemctl --user daemon-reload` and `enable --now` on both units. A
+fresh config seed pins `source` to the current default microphone when one is
+detectable, so the first start does not race PipeWire. The script refuses
+anything that is not an x86_64 ELF binary, so a stale cross build in
+`zig-out/` cannot land in PATH.
 
 ## Units and runtime
 
@@ -163,7 +172,11 @@ input level meter.
 
 - Source: `dash/nearmic-dash.py` and `dash/index.html`, installed to
   `~/.local/share/nearmic/dash/`. Python standard library only.
-- Endpoints: `/` (page), `/api` (JSON snapshot), `/levels` (input meter).
+- Endpoints: `/` (page), `/api` (JSON snapshot), `/levels` (input meter),
+  and the microphone A/B test: `/mictest/start?src=nearmic|raw`,
+  `/mictest/status`, `/mictest/play/<src>` (two 5 s takes — processed vs raw —
+  played back in the browser; one recording at a time, the raw take needs a
+  configured `source`).
 - Bound to 127.0.0.1 only; port override with `NEARMIC_DASH_PORT`.
 - Idle by default: it samples only while a client asked for data in the last
   15 s, and the meter (a `pw-record` tap) runs only then. The first `/api`

@@ -27,8 +27,8 @@ listen = false
 # `nearmic qa` says which engines pass on this machine.
 engine = "deepfilter"
 
-# Extra gain in dB after the engine. Leave 0 for deepfilter: the voice.Post
-# leveler already normalises far-field speech level.
+# Extra gain in dB after the engine. Leave 0 for deepfilter: the voice post
+# gain rider already levels speech on its own.
 gain_db = 0
 
 # Explicit lines override the profile. Desktop defaults: 2 DSP threads and a

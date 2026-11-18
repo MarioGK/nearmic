@@ -7,7 +7,13 @@ const Vec = @Vector(4, f32);
 
 pub fn compiledSimd() []const u8 {
     return switch (builtin.cpu.arch) {
-        .x86_64, .x86 => "sse",
+        .x86_64, .x86 => blk: {
+            const features = builtin.cpu.features;
+            if (std.Target.x86.featureSetHas(features, .avx2)) break :blk "avx2";
+            if (std.Target.x86.featureSetHas(features, .avx)) break :blk "avx";
+            if (std.Target.x86.featureSetHas(features, .sse4_2)) break :blk "sse4";
+            break :blk "sse";
+        },
         else => "scalar",
     };
 }

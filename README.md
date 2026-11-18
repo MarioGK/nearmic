@@ -26,8 +26,19 @@ expected at `~/.local/share/nearmic-tools/zig-x86_64-linux-0.14.1/zig`
 scripts/build-rnnoise.sh        # stages third_party/rnnoise/
 scripts/build-deepfilter.sh     # optional, stages DeepFilterNet3
 ~/.local/share/nearmic-tools/zig-x86_64-linux-0.14.1/zig build \
-  -Doptimize=ReleaseFast -Dbundle=true
+  -Doptimize=ReleaseFast -Dbundle=true -Dcpu=x86_64_v3
 scripts/install-desktop.sh      # binary, user units, dashboard, config seed
+```
+
+The build pins the x86-64-v3 baseline (AVX2+FMA, what this desktop and the
+staged RNNoise already use); `nearmic doctor` then reports `simd=avx2`.
+One command does the whole install instead — the dashboard, both user units
+and the config template are compiled into the binary:
+
+```sh
+~/.local/share/nearmic-tools/zig-x86_64-linux-0.14.1/zig build \
+  -Doptimize=ReleaseFast -Dbundle=true -Dcpu=x86_64_v3
+zig-out/bin/nearmic install     # ~/.local/bin, units, dashboard, config, enable --now
 ```
 
 Then point NearMic at the real microphone and check it:
@@ -61,6 +72,12 @@ process, its live status and config, and an input level meter. Python
 standard library only, bound to localhost. It samples only while a page is
 actually open (a client asked within the last 15 s), so a closed tab costs
 nothing.
+
+The **Microphone A/B test** card records the same room twice — once through
+NearMic, once from the raw configured microphone — and plays both takes back
+with peak/RMS levels, so you can hear exactly what the chain does with your
+own voice. Endpoints: `/mictest/start?src=nearmic|raw`, `/mictest/status`,
+`/mictest/play/<src>`.
 
 ## The benchmark
 
