@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
-"""NearMic Console: one local page on 127.0.0.1:8080, live desktop metrics.
+"""NearMic Console: one local page on 127.0.0.1:8080.
 
 Standard library only. Runs as a normal user; it needs the user's PipeWire
 and systemd session for `nearmic status`, `pw-record` and `systemctl --user`.
 
-Nothing is sampled while no browser is watching: the sampler thread sleeps
-until a client asked for data in the last 15 s, and the input meter (a
-pw-record tap on the configured capture source) only runs during that time.
+The console is about the NearMic application, not the machine: CPU, memory,
+engine state, services, config, the input meter, the microphone picker and
+the A/B test. Nothing is sampled while no browser is watching: the sampler
+thread sleeps until a client asked for data in the last 15 s, and the input
+meter (a pw-record tap on the configured capture source) only runs then.
 """
 import glob
 import json
 import math
 import os
-import socket
 import struct
 import subprocess
 import threading
@@ -63,43 +64,6 @@ def rate(key, value, now):
     return max(0.0, (value - old[0]) / (now - old[1]))
 
 
-def cpu_usage():
-    out = []
-    for line in rd("/proc/stat").splitlines():
-        if not line.startswith("cpu"):
-            break
-        p = line.split()
-        vals = list(map(int, p[1:9]))
-        idle, total = vals[3] + vals[4], sum(vals)
-        old = _prev.get("cpu" + p[0])
-        _prev["cpu" + p[0]] = (idle, total)
-        pct = 0.0
-        if old and total > old[1]:
-            pct = 100.0 * (1 - (idle - old[0]) / (total - old[1]))
-        out.append(round(max(0.0, pct), 1))
-    return out  # [all, cpu0..cpuN]
-
-
-def meminfo():
-    m = {}
-    for line in rd("/proc/meminfo").splitlines():
-        k, v = line.split(":")
-        m[k] = int(v.split()[0]) * 1024
-    return {
-        "total": m.get("MemTotal", 0), "avail": m.get("MemAvailable", 0),
-        "cached": m.get("Cached", 0) + m.get("Buffers", 0),
-        "swap_total": m.get("SwapTotal", 0), "swap_free": m.get("SwapFree", 0),
-    }
-
-
-def psi(kind):
-    line = rd("/proc/pressure/" + kind).splitlines()
-    try:
-        return float(line[0].split("avg10=")[1].split()[0])
-    except (IndexError, ValueError):
-        return 0.0
-
-
 def nearmic_proc(now):
     """CPU % and memory of the NearMic daemon, from /proc."""
     pid = _prev.get("nm_pid")
@@ -125,16 +89,8 @@ def nearmic_proc(now):
 
 def fast():
     now = time.time()
-    cpu = cpu_usage()
-    temps = {}
-    for z in glob.glob("/sys/class/thermal/thermal_zone*"):
-        temps[rd(z + "/type").replace("-thermal", "")] = int(rd(z + "/temp", "0")) / 1000.0
-    load = rd("/proc/loadavg").split()
     return {
-        "ts": now, "uptime": float(rd("/proc/uptime", "0").split()[0]),
-        "cpu": cpu[0] if cpu else 0, "cores": cpu[1:], "temps": temps,
-        "load": [float(x) for x in load[:3]], "procs": load[3] if len(load) > 3 else "",
-        "mem": meminfo(), "psi": {k: psi(k) for k in ("cpu", "memory", "io")},
+        "ts": now,
         "nm_proc": nearmic_proc(now), "levels": dict(levels),
     }
 
@@ -188,7 +144,8 @@ def units():
 def unit_detail():
     out = run(["systemctl", "--user", "show", "nearmic.service", "--no-pager", "-p",
                "ActiveState", "-p", "SubState", "-p", "MainPID", "-p", "NRestarts",
-               "-p", "ActiveEnterTimestamp", "-p", "Result"])
+               "-p", "ActiveEnterTimestamp", "-p", "Result",
+               "-p", "MemoryCurrent", "-p", "MemoryPeak"])
     kv = {}
     for line in out.splitlines():
         if "=" in line:
@@ -244,15 +201,6 @@ def slow():
     }
 
 
-def static():
-    osr = dict(l.split("=", 1) for l in rd("/etc/os-release").splitlines() if "=" in l)
-    return {
-        "host": socket.gethostname(),
-        "os": osr.get("PRETTY_NAME", "").strip('"'), "kernel": os.uname().release,
-        "ncpu": os.cpu_count(),
-    }
-
-
 # ------------------------------------------------------------- level meter
 def meter():
     """Peak/RMS of the configured capture source while a browser is watching.
@@ -303,7 +251,6 @@ def meter():
 
 
 def sampler():
-    info = static()
     slow_data, slow_at = {}, 0.0
     while True:
         if time.time() - last_client > 15:
@@ -315,7 +262,6 @@ def sampler():
             if t0 - slow_at >= 4:
                 slow_data, slow_at = slow(), t0
             data.update(slow_data)
-            data["info"] = info
             with lock:
                 state.clear()
                 state.update(data)
@@ -353,14 +299,16 @@ def wav_levels(path):
 
 def mictest_record(src, node, path):
     try:
-        subprocess.run(["timeout", "-s", "INT", str(TAKE_SECONDS), "pw-record", "--target", node,
-                        "-P", "node.name=nearmic-dash-test",
+        # -k: if pw-record is slow to honour the INT (observed on hw device
+        # nodes), kill it hard 2 s later so the UI never sticks on recording.
+        subprocess.run(["timeout", "-k", "2", "-s", "INT", str(TAKE_SECONDS), "pw-record",
+                        "--target", node, "-P", "node.name=nearmic-dash-test",
                         "--rate", "48000", "--channels", "1", "--format", "s16", path],
-                       capture_output=True, timeout=TAKE_SECONDS + 5)
+                       capture_output=True, timeout=TAKE_SECONDS + 8)
         info = wav_levels(path)
-        info.update({"ts": time.time(), "file": path, "error": ""})
+        info.update({"ts": time.time(), "file": path, "error": "", "node": node})
     except Exception as exc:
-        info = {"ts": time.time(), "file": path, "error": repr(exc),
+        info = {"ts": time.time(), "file": path, "error": repr(exc), "node": node,
                 "peak": -120.0, "rms": -120.0, "dur": 0.0}
     with MICTEST_LOCK:
         mictest["takes"][src] = info

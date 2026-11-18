@@ -171,9 +171,10 @@ Voice post tuning knobs (environment, `src/voice.zig`): `NEARMIC_EQ`
 
 ## Dashboard
 
-The NearMic Console is a local page on `http://127.0.0.1:8080/`: CPU, memory,
-temperatures, pressure, the NearMic process, its status and config, and an
-input level meter.
+The NearMic Console is a local page on `http://127.0.0.1:8080/`, about the
+NearMic application rather than the machine: the daemon's CPU and memory,
+its engine state, services, config with the live microphone picker, an input
+level meter, and the A/B mic test.
 
 - Source: `dash/nearmic-dash.py` and `dash/index.html`, installed to
   `~/.local/share/nearmic/dash/`. Python standard library only.

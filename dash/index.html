@@ -31,11 +31,9 @@ header {
 }
 header h1 { font-size: 16px; margin: 0; letter-spacing: .02em; font-weight: 650; }
 header h1 span { color: var(--accent); }
-.hmeta { color: var(--dim); font-size: 12px; display: flex; gap: 16px; flex-wrap: wrap; align-items: center; }
-.hmeta b { color: var(--fg); font-weight: 550; font-family: var(--mono); }
 .spacer { flex: 1; }
 .pill {
-  display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 99px;
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius:  99px;
   font-size: 12px; font-weight: 600; border: 1px solid var(--line); background: var(--panel-2);
 }
 .pill::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
@@ -67,10 +65,6 @@ h2 em { font-style: normal; letter-spacing: 0; text-transform: none; color: var(
 canvas { width: 100%; flex: 1; min-height: 24px; display: block; }
 .bar { height: 7px; background: var(--panel-2); border-radius: 4px; overflow: hidden; }
 .bar i { display: block; height: 100%; width: 0; background: var(--info); border-radius: 4px; transition: width .4s; }
-.cores { display: grid; grid-template-columns: repeat(8, 1fr); gap: 5px; align-items: end; height: 46px; }
-.core { display: flex; flex-direction: column; justify-content: flex-end; height: 100%; gap: 2px; }
-.core b { display: block; background: var(--info); border-radius: 2px 2px 0 0; min-height: 2px; transition: height .4s; }
-.core span { font: 9.5px var(--mono); color: var(--faint); text-align: center; }
 .ok-t { color: var(--ok); } .warn-t { color: var(--warn); } .bad-t { color: var(--bad); } .dim { color: var(--dim); }
 
 /* audio meters */
@@ -128,44 +122,29 @@ body.stale main { opacity: .55; }
 <body>
 <header>
   <h1>Near<span>Mic</span> Console</h1>
-  <div class="hmeta">
-    <span>host <b id="h-host">–</b></span>
-    <span>up <b id="h-up">–</b></span>
-    <span id="h-os" class="dim"></span>
-  </div>
   <div class="spacer"></div>
   <span id="stale">no data</span>
   <span class="pill" id="p-svc">nearmic.service</span>
   <span class="pill" id="p-mic">microphone</span>
-  <span class="pill" id="p-sys">system</span>
 </header>
 
 <main>
   <section>
-    <h2>CPU <em id="cpu-info">–</em></h2>
-    <div class="row"><div class="big"><span id="cpu">0</span><small>%</small></div>
-      <div class="kv" style="font-size:11px"><dt>load</dt><dd id="load">–</dd><dt>pressure</dt><dd id="psi">–</dd></div></div>
-    <div class="cores" id="cores"></div>
+    <h2>NearMic CPU <em id="nm-threads">–</em></h2>
+    <div class="row"><div class="big"><span id="nm-cpu-big">0</span><small>%</small></div>
+      <div class="kv" style="font-size:11px"><dt>pid</dt><dd id="nm-pid">–</dd><dt>threads</dt><dd id="nm-thr">–</dd></div></div>
     <canvas id="c-cpu"></canvas>
   </section>
 
   <section>
-    <h2>Temperature <em id="t-n">–</em></h2>
-    <div class="row"><div class="big"><span id="t-max">0</span><small>°C hottest</small></div></div>
-    <dl class="kv" id="t-zones" style="font-size:11px"></dl>
-    <canvas id="c-temp"></canvas>
-  </section>
-
-  <section>
-    <h2>Memory <em id="mem-total">–</em></h2>
-    <div class="row"><div class="big"><span id="mem">0</span><small>% used</small></div>
-      <div class="kv" style="font-size:11px"><dt>used</dt><dd id="mem-used">–</dd><dt>cache</dt><dd id="mem-cache">–</dd><dt>swap</dt><dd id="swap">–</dd></div></div>
-    <div class="bar"><i id="mem-bar"></i></div>
+    <h2>NearMic memory <em id="nm-mem-note">resident</em></h2>
+    <div class="row"><div class="big"><span id="nm-mem-big">–</span></div>
+      <div class="kv" style="font-size:11px"><dt>cgroup now</dt><dd id="nm-mem-cg">–</dd><dt>peak</dt><dd id="nm-mem-peak">–</dd></div></div>
     <canvas id="c-mem"></canvas>
   </section>
 
-  <section>
-    <h2>NearMic engine <em id="nm-pid">–</em></h2>
+  <section class="wide">
+    <h2>NearMic engine <em id="nm-engine-em">–</em></h2>
     <div class="row"><div class="big" style="font-size:24px" id="nm-engine">–</div><span class="pill" id="nm-stream">–</span></div>
     <dl class="kv">
       <dt>mode</dt><dd id="nm-mode">–</dd>
@@ -173,7 +152,6 @@ body.stale main { opacity: .55; }
       <dt>underruns</dt><dd id="nm-under">–</dd>
       <dt>ring fill</dt><dd id="nm-fill">–</dd>
       <dt>app reading</dt><dd id="nm-rate">–</dd>
-      <dt>daemon CPU / RAM</dt><dd id="nm-cpu">–</dd>
       <dt>graph</dt><dd id="nm-quantum">–</dd>
     </dl>
   </section>
@@ -202,15 +180,17 @@ body.stale main { opacity: .55; }
         <dl class="kv" style="font-size:11px" id="mt-kv-nm" hidden>
           <dt>peak</dt><dd id="mt-peak-nm">–</dd><dt>rms</dt><dd id="mt-rms-nm">–</dd><dt>length</dt><dd id="mt-dur-nm">–</dd>
         </dl>
+        <div class="bad-t" id="mt-warn-nm" hidden></div>
       </div>
-      <div class="mt-side"><b>raw microphone</b><div class="mt-none" id="mt-none-raw">no take yet</div>
+      <div class="mt-side"><b>raw microphone <em class="dim" id="mt-node-raw"></em></b><div class="mt-none" id="mt-none-raw">no take yet</div>
         <audio id="mt-a-raw" controls preload="none" hidden></audio>
         <dl class="kv" style="font-size:11px" id="mt-kv-raw" hidden>
           <dt>peak</dt><dd id="mt-peak-raw">–</dd><dt>rms</dt><dd id="mt-rms-raw">–</dd><dt>length</dt><dd id="mt-dur-raw">–</dd>
         </dl>
+        <div class="bad-t" id="mt-warn-raw" hidden></div>
       </div>
     </div>
-    <div class="dim" id="mt-hint">Say the same sentence twice, the same way. Compare the two takes: NearMic should sound closer and cleaner, with the room gone.</div>
+    <div class="dim" id="mt-hint">Say the same sentence twice, the same way. A silent take means nobody spoke or the mic is muted — watch the input meter above while you talk.</div>
   </section>
 
   <section class="wide">
@@ -247,29 +227,14 @@ body.stale main { opacity: .55; }
     </div>
   </section>
 
-  <section class="wide">
-    <h2>System</h2>
-    <div class="two">
-      <dl class="kv">
-        <dt>host</dt><dd id="s-host">–</dd>
-        <dt>os</dt><dd id="s-os">–</dd>
-      </dl>
-      <dl class="kv">
-        <dt>kernel</dt><dd id="s-kernel">–</dd>
-        <dt>cores</dt><dd id="s-cores">–</dd>
-        <dt>time</dt><dd id="s-time">–</dd>
-      </dl>
-    </div>
-  </section>
 </main>
 
 <script>
 const $ = id => document.getElementById(id);
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
-const N = 120, hist = {cpu: [], tc: [], mem: [], ll: []};
+const N = 120, hist = {cpu: [], mem: [], ll: []};
 const push = (k, v) => { const a = hist[k]; a.push(v); if (a.length > N) a.shift(); };
 const bytes = (b, s = "") => { const u = ["B", "K", "M", "G", "T"]; let i = 0; while (b >= 1024 && i < 4) { b /= 1024; i++; } return (b >= 100 || i === 0 ? b.toFixed(0) : b.toFixed(1)) + " " + u[i] + (i ? "B" : "") + s; };
-const dur = s => { const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m ${Math.floor(s % 60)}s`; };
 const set = (id, text, cls) => { const e = $(id); if (e.textContent !== String(text)) e.textContent = text; if (cls !== undefined) e.className = cls; };
 const pill = (id, level, text) => { const e = $(id); e.className = "pill " + level; e.textContent = text; };
 const tail = s => (s || "").split(".").pop();
@@ -296,43 +261,28 @@ function spark(id, series, opt = {}) {
 
 function render(d) {
   if (!d.ts) return;
-  const info = d.info || {}, m = d.mem, nm = d.nearmic || {}, cfg = d.config || {},
-        u = d.units || {}, ud = d.unit || {};
-  set("h-host", info.host || "–"); set("h-up", dur(d.uptime)); set("h-os", info.os || "");
-  // cpu
-  set("cpu", d.cpu.toFixed(0));
-  set("cpu-info", (info.ncpu || d.cores.length) + " threads");
-  const cores = $("cores");
-  if (cores.children.length !== d.cores.length) {
-    cores.style.gridTemplateColumns = `repeat(${d.cores.length}, 1fr)`;
-    cores.innerHTML = d.cores.map((_, i) => `<div class="core"><b></b><span>${i + 1}</span></div>`).join("");
-  }
-  d.cores.forEach((v, i) => cores.children[i].firstChild.style.height = Math.max(3, v) + "%");
-  set("load", d.load.map(x => x.toFixed(2)).join(" ")); set("psi", `cpu ${d.psi.cpu}% io ${d.psi.io}%`);
-  push("cpu", d.cpu); spark("c-cpu", [{data: hist.cpu, color: css("--info"), fill: 1}], {max: 100});
-  // temperature (generic /sys/class/thermal zones)
-  const zones = Object.entries(d.temps || {}).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
-  set("t-n", zones.length ? zones.length + " zone" + (zones.length > 1 ? "s" : "") : "no thermal zones");
-  const hot = zones[0] ? zones[0][1] : 0;
-  set("t-max", zones.length ? hot.toFixed(1) : "–", hot > 90 ? "bad-t" : hot > 80 ? "warn-t" : "");
-  $("t-zones").innerHTML = zones.map(([k, v]) => `<dt>${k}</dt><dd>${v.toFixed(1)} °C</dd>`).join("") || '<dt class="dim">no zones</dt><dd></dd>';
-  push("tc", hot);
-  spark("c-temp", [{data: hist.tc, color: css("--accent"), fill: 1}], {min: 25, max: 100});
-  // memory
-  const used = m.total - m.avail, mp = 100 * used / m.total;
-  set("mem", mp.toFixed(0)); set("mem-total", bytes(m.total)); set("mem-used", bytes(used)); set("mem-cache", bytes(m.cached));
-  set("swap", m.swap_total ? bytes(m.swap_total - m.swap_free) + " / " + bytes(m.swap_total) : "none");
-  $("mem-bar").style.width = mp + "%"; push("mem", mp); spark("c-mem", [{data: hist.mem, color: css("--info"), fill: 1}], {max: 100});
-  // nearmic
+  const nm = d.nearmic || {}, cfg = d.config || {},
+        u = d.units || {}, ud = d.unit || {}, np = d.nm_proc;
+  // NearMic cpu
+  set("nm-cpu-big", np ? np.cpu.toFixed(1) : "–");
+  set("nm-threads", np ? np.threads + " threads" : "not running");
+  set("nm-pid", np ? np.pid : "–"); set("nm-thr", np ? np.threads : "–");
+  push("cpu", np ? np.cpu : 0); spark("c-cpu", [{data: hist.cpu, color: css("--info"), fill: 1}], {max: 10});
+  // NearMic memory
+  set("nm-mem-big", np ? bytes(np.rss) : "–");
+  set("nm-mem-cg", ud.MemoryCurrent && ud.MemoryCurrent !== "0" && ud.MemoryCurrent !== "[not set]" ? bytes(+ud.MemoryCurrent) : "–");
+  set("nm-mem-peak", ud.MemoryPeak && ud.MemoryPeak !== "0" && ud.MemoryPeak !== "[not set]" ? bytes(+ud.MemoryPeak) : "–");
+  push("mem", np ? np.rss : 0); spark("c-mem", [{data: hist.mem, color: css("--accent"), fill: 1}], {floor: 1});
+  // nearmic engine
   const nmUp = (u.nearmic || ud.ActiveState) === "active", streaming = nm.streaming === "1";
   set("nm-engine", nm.engine || "–"); set("path-engine", nm.engine ? "· " + nm.engine : "");
+  set("nm-engine-em", np ? "pid " + np.pid : "not running");
   pill("nm-stream", !nmUp ? "bad" : streaming ? "ok" : "warn", !nmUp ? "stopped" : streaming ? "streaming" : "idle");
   set("nm-mode", nm.mode || "–");
   set("nm-delay", nm.delay_samples ? (nm.delay_samples / 48).toFixed(1) + " ms" : "–");
   set("nm-under", nm.underruns ?? "–", +nm.underruns > 0 ? "warn-t" : "ok-t");
   set("nm-fill", nm.out_fill ? nm.out_fill + " frames" : "–");
   set("nm-rate", nm.played_total_rate > 0 ? (nm.played_total_rate / 1000).toFixed(1) + " kHz" : "idle (no app recording)", nm.played_total_rate > 0 ? "ok-t" : "dim");
-  set("nm-cpu", d.nm_proc ? `${d.nm_proc.cpu}% · ${bytes(d.nm_proc.rss)}` : "–"); set("nm-pid", d.nm_proc ? "pid " + d.nm_proc.pid : "not running");
   set("nm-quantum", (nm.graph_max_request || "–") + " frames");
   // audio path
   const src = nm.source || cfg.source || "";
@@ -365,14 +315,9 @@ function render(d) {
       `<option value="${s.name}">${s.desc}${s.default ? "  · system default" : ""}</option>`).join("");
   }
   for (const o of sel.options) o.selected = o.value === cur;
-  // system
-  set("s-host", info.host || "–"); set("s-os", info.os || "–"); set("s-kernel", info.kernel || "–");
-  set("s-cores", info.ncpu || d.cores.length); set("s-time", new Date(d.ts * 1000).toLocaleTimeString());
   // header pills
   pill("p-svc", nmUp ? "ok" : "bad", nmUp ? "nearmic.service active" : "nearmic.service " + (u.nearmic || ud.ActiveState || "unknown"));
   pill("p-mic", !nmUp ? "bad" : streaming ? "ok" : "warn", !nmUp ? "NearMic stopped" : streaming ? "microphone live" : "idle");
-  const sysBad = failed.length || hot > 90, sysWarn = mp > 90 || +nm.underruns > 0;
-  pill("p-sys", sysBad ? "bad" : sysWarn ? "warn" : "ok", sysBad ? "needs attention" : sysWarn ? "check warnings" : "all healthy");
 }
 
 function renderLevels(l) {
@@ -413,6 +358,12 @@ function mtShow(src, take) {
   set("mt-peak-" + key, take.peak.toFixed(1) + " dBFS");
   set("mt-rms-" + key, take.rms.toFixed(1) + " dBFS");
   set("mt-dur-" + key, take.dur.toFixed(1) + " s");
+  const warn = $("mt-warn-" + key);
+  if (take.peak < -60) {
+    warn.hidden = false;
+    warn.textContent = "this take is silence — nobody spoke, or the mic is muted (check the input meter above)";
+  } else warn.hidden = true;
+  if (take.node && key === "raw") set("mt-node-raw", "· " + tail(take.node));
 }
 async function mtPoll() {
   try {

@@ -72,17 +72,19 @@ through the switch, and the choice persists.
 ## The dashboard
 
 The NearMic Console is served on `http://127.0.0.1:8080/` by the
-`nearmic-dash` user unit: CPU, memory, temperatures, pressure, the NearMic
-process, its live status and config, and an input level meter. Python
-standard library only, bound to localhost. It samples only while a page is
-actually open (a client asked within the last 15 s), so a closed tab costs
-nothing.
+`nearmic-dash` user unit. It is about the NearMic application, not the
+machine: the daemon's CPU and memory, its live engine status, services,
+config with the microphone picker, an input level meter, and the A/B test.
+Python standard library only, bound to localhost. It samples only while a
+page is actually open (a client asked within the last 15 s), so a closed tab
+costs nothing.
 
 The **Microphone A/B test** card records the same room twice — once through
 NearMic, once from the raw configured microphone — and plays both takes back
-with peak/RMS levels, so you can hear exactly what the chain does with your
-own voice. Endpoints: `/mictest/start?src=nearmic|raw`, `/mictest/status`,
-`/mictest/play/<src>`.
+with peak/RMS levels. A silent take gets a warning pointing at the input
+meter: usually the mic is muted at the headset, or the wrong microphone is
+selected in the picker. Endpoints: `/mictest/start?src=nearmic|raw`,
+`/mictest/status`, `/mictest/play/<src>`.
 
 ## The benchmark
 
