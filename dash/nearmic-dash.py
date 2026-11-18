@@ -17,6 +17,7 @@ import struct
 import subprocess
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.environ.get("NEARMIC_DASH_PORT", "8080"))
@@ -201,11 +202,45 @@ def failed_units():
     return [l.split()[0] for l in out.splitlines() if l.split()]
 
 
+def sources_list():
+    """Real microphones NearMic could capture: audio sources from wpctl,
+    minus NearMic itself and sink monitors. node.name is what
+    `nearmic source` (and the config `source` key) wants."""
+    out = run(["wpctl", "status"])
+    audio = out.split("\nVideo")[0] if out else ""
+    inside = False
+    picked = []
+    for line in audio.splitlines():
+        s = line.strip(" │├└─").lstrip("* ").strip()
+        if s.startswith("Sources:"):
+            inside = True
+            continue
+        if inside and s.startswith("Filters:"):
+            break
+        if not inside:
+            continue
+        tok = s.split(".", 1)
+        if tok[0].isdigit() and len(tok) == 2:
+            picked.append((tok[0], "*" in line, tok[1].split("[")[0].strip()))
+    res = []
+    for sid, is_default, desc in picked:
+        name = ""
+        for ln in run(["wpctl", "inspect", sid]).splitlines():
+            if "node.name = " in ln and '"' in ln:
+                name = ln.split('"')[1]
+                break
+        if not name or name == "nearmic" or name.endswith(".monitor"):
+            continue
+        res.append({"name": name, "desc": desc or name, "default": is_default})
+    return res
+
+
 def slow():
     now = time.time()
     return {
         "nearmic": nearmic_status(now), "config": config_read(),
         "units": units(), "unit": unit_detail(), "failed": failed_units(),
+        "sources": sources_list(),
     }
 
 
@@ -391,6 +426,20 @@ class Handler(BaseHTTPRequestHandler):
             src = (self.path.split("?", 1)[1].split("=", 1)[-1] if "?" in self.path else "")
             code, body = mictest_start(src)
             self.send(code, "application/json", json.dumps(body).encode())
+        elif path == "/source/set":
+            last_client = time.time()
+            qs = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+            name = (qs.get("name") or [""])[0]
+            if not name:
+                self.send(400, "application/json", b'{"ok": false, "output": "name required"}')
+                return
+            try:
+                r = subprocess.run([NEARMIC, "source", name], capture_output=True, text=True, timeout=10)
+                out = (r.stdout + r.stderr).strip().splitlines()
+                body = json.dumps({"ok": r.returncode == 0, "output": out[0] if out else ""}).encode()
+                self.send(200 if r.returncode == 0 else 500, "application/json", body)
+            except (OSError, subprocess.SubprocessError) as exc:
+                self.send(500, "application/json", json.dumps({"ok": False, "output": repr(exc)}).encode())
         elif path == "/mictest/status":
             last_client = time.time()
             with MICTEST_LOCK:

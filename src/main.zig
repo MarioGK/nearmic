@@ -20,6 +20,7 @@ fn usage() void {
         \\  nearmic run                 the daemon (what the service runs)
         \\  nearmic engines
         \\  nearmic engine NAME
+        \\  nearmic source NODE        switch the captured microphone live
         \\  nearmic gain DB
         \\  nearmic qa
         \\  nearmic fetch [dpdfnet2|dpdfnet8]
@@ -181,6 +182,15 @@ pub fn main() !void {
         var buf: [64]u8 = undefined;
         const rendered = std.fmt.bufPrint(&buf, "{d}", .{value}) catch "0";
         try liveOrSave(allocator, line, "gain_db", rendered);
+        return;
+    }
+    if (std.mem.eql(u8, args[1], "source")) {
+        if (args.len != 3) return usage();
+        const line = try std.fmt.allocPrint(allocator, "source {s}", .{args[2]});
+        defer allocator.free(line);
+        const rendered = try config.quote(allocator, args[2]);
+        defer allocator.free(rendered);
+        try liveOrSave(allocator, line, "source", rendered);
         return;
     }
     if (std.mem.eql(u8, args[1], "enhance")) {

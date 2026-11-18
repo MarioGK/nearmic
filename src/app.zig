@@ -12,6 +12,7 @@ pub const version = "0.2.0";
 pub const Mode = config.Mode;
 
 extern fn nm_pw_open(target: [*:0]const u8) c_int;
+extern fn nm_pw_retarget(target: [*:0]const u8) c_int;
 extern fn nm_pw_close() void;
 extern fn nm_pw_last_error() [*:0]const u8;
 extern fn nm_pw_node_id() u32;
@@ -298,6 +299,26 @@ fn handleCommand(allocator: std.mem.Allocator, app: *App, line: []const u8) ![]u
         persist(app, "engine", rendered);
         return std.fmt.allocPrint(allocator, "engine={s}\ndelay_samples={d}\n", .{ app.slot.name, app.slot.delaySamples() });
     }
+    if (std.mem.startsWith(u8, trimmed, "source ")) {
+        const name = std.mem.trim(u8, trimmed["source ".len..], " ");
+        if (name.len == 0 or name.len >= app.source_name.len) return allocator.dupe(u8, "source needs a PipeWire node.name\n");
+        if (std.mem.eql(u8, name, "nearmic") or !sourceKnown(allocator, name)) {
+            return std.fmt.allocPrint(allocator, "unknown source {s}; wpctl status lists the microphones\n", .{name});
+        }
+        // Rebuild the capture stream on the new node without touching the
+        // published source, so every app already recording NearMic keeps
+        // running through the switch.
+        var buf: [128:0]u8 = .{0} ** 128;
+        @memcpy(buf[0..name.len], name);
+        if (nm_pw_retarget(&buf) != 0) {
+            return std.fmt.allocPrint(allocator, "source {s}: {s}\n", .{ name, std.mem.span(nm_pw_last_error()) });
+        }
+        rememberSource(app, name);
+        const rendered = try config.quote(allocator, name);
+        defer allocator.free(rendered);
+        persist(app, "source", rendered);
+        return std.fmt.allocPrint(allocator, "source={s}\n", .{name});
+    }
     if (std.mem.startsWith(u8, trimmed, "gain ")) {
         const text = std.mem.trim(u8, trimmed["gain ".len..], " ");
         const value = std.fmt.parseFloat(f32, text) catch return allocator.dupe(u8, "gain must be a number of dB\n");
@@ -311,7 +332,7 @@ fn handleCommand(allocator: std.mem.Allocator, app: *App, line: []const u8) ![]u
         persist(app, "gain_db", rendered);
         return std.fmt.allocPrint(allocator, "gain_db={d}\n", .{value});
     }
-    return allocator.dupe(u8, "commands: status, mode suppress|bypass|mute, listen on|off, engine NAME, gain DB, quit\n");
+    return allocator.dupe(u8, "commands: status, mode suppress|bypass|mute, listen on|off, engine NAME, source NAME, gain DB, quit\n");
 }
 
 fn rememberFailure(app: *App, name: []const u8) bool {
@@ -505,6 +526,23 @@ fn rememberSource(app: *App, name: []const u8) void {
     @memcpy(app.source_name[0..n], name[0..n]);
     app.source_len = n;
     app.source_name[n] = 0;
+}
+
+/// True when `want` is the node.name of a source currently in the PipeWire
+/// graph. A live retarget to a name PipeWire cannot match would fall back to
+/// the default source - which is NearMic itself while it runs - so unknown
+/// names are rejected instead of silently self-capturing.
+fn sourceKnown(allocator: std.mem.Allocator, want: []const u8) bool {
+    const status = runWpctl(allocator, &.{ "wpctl", "status" }) orelse return false;
+    defer allocator.free(status);
+    var picks: [16]SourcePick = undefined;
+    const n = sourcePicks(status, &picks);
+    for (picks[0..n]) |pick| {
+        const name = nodeName(allocator, pick.id) orelse continue;
+        defer allocator.free(name);
+        if (std.mem.eql(u8, name, want)) return true;
+    }
+    return false;
 }
 
 fn chooseCaptureTarget(allocator: std.mem.Allocator, app: *App) void {

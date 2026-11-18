@@ -144,8 +144,13 @@ anything that is not an x86_64 ELF binary, so a stale cross build in
 `~/.config/nearmic/config.toml` (template: `config/nearmic-config.toml`).
 `engine`, `mode`, `listen`, `gain_db`, `threads` and `cpu_budget` are picked
 up between audio blocks while `nearmic run` is up — most changes need no
-restart. A bad edit is ignored and the previous values stay in effect. A
-`source` change applies the next time the daemon starts.
+restart. A bad edit is ignored and the previous values stay in effect.
+`source` switches live too, without dropping the virtual mic:
+`nearmic source NODE` (or the picker in the console) rebuilds only the
+capture stream, keeps every app recording NearMic connected, and persists
+the choice to config.toml. Unknown node names are rejected — a retarget
+PipeWire cannot match would fall back to the default source, which is
+NearMic itself.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -172,8 +177,9 @@ input level meter.
 
 - Source: `dash/nearmic-dash.py` and `dash/index.html`, installed to
   `~/.local/share/nearmic/dash/`. Python standard library only.
-- Endpoints: `/` (page), `/api` (JSON snapshot), `/levels` (input meter),
-  and the microphone A/B test: `/mictest/start?src=nearmic|raw`,
+- Endpoints: `/` (page), `/api` (JSON snapshot, incl. the `sources` picker
+  list), `/levels` (input meter), `/source/set?name=NODE` (live microphone
+  switch), and the microphone A/B test: `/mictest/start?src=nearmic|raw`,
   `/mictest/status`, `/mictest/play/<src>` (two 5 s takes — processed vs raw —
   played back in the browser; one recording at a time, the raw take needs a
   configured `source`).

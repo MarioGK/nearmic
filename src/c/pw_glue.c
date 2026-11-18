@@ -308,6 +308,62 @@ static const struct pw_stream_events listen_events = {
     .process = on_listen_process,
 };
 
+/* The capture stream is rebuilt (not re-targeted) because PipeWire streams
+   cannot change TARGET_OBJECT after connect. An empty target must not
+   autoconnect: NearMic is often the default source, and autoconnect would
+   feed the virtual mic back into itself. */
+static int capture_connect(const char *target_node) {
+    uint8_t cap_buf[1024];
+    struct spa_pod_builder cap_b = SPA_POD_BUILDER_INIT(cap_buf, sizeof cap_buf);
+    const struct spa_pod *cap_params[1] = {audio_format(&cap_b)};
+    struct pw_properties *cap_props = api.pw_properties_new(
+        PW_KEY_MEDIA_TYPE, "Audio",
+        PW_KEY_MEDIA_CATEGORY, "Capture",
+        PW_KEY_MEDIA_ROLE, "DSP",
+        PW_KEY_NODE_NAME, "nearmic-capture",
+        /* Anchor the stream's rate and quantum explicitly. Without this the
+           capture node inherits its pace from whatever drives the target
+           device, and a replugged headset can leave it following a fraction
+           of real time (observed: 12k samples/s of a 48k stream). */
+        PW_KEY_NODE_LATENCY, "512/48000",
+        NULL);
+    int have_target = target_node && target_node[0] && strcmp(target_node, "nearmic") != 0;
+    if (have_target) api.pw_properties_set(cap_props, PW_KEY_TARGET_OBJECT, target_node);
+    enum pw_stream_flags cap_flags = PW_STREAM_FLAG_MAP_BUFFERS | PW_STREAM_FLAG_RT_PROCESS | PW_STREAM_FLAG_INACTIVE;
+    if (have_target) cap_flags |= PW_STREAM_FLAG_AUTOCONNECT;
+    capture = api.pw_stream_new_simple(api.pw_thread_loop_get_loop(loop), "nearmic-capture", cap_props, &capture_events, NULL);
+    if (!capture || api.pw_stream_connect(capture, PW_DIRECTION_INPUT, PW_ID_ANY, cap_flags, cap_params, 1) != 0) {
+        capture = NULL;
+        return -1;
+    }
+    return 0;
+}
+
+int nm_pw_retarget(const char *target_node) {
+    if (!loop || !target_node) return -1;
+    errbuf[0] = 0;
+    api.pw_thread_loop_lock(loop);
+    if (capture) {
+        api.pw_stream_destroy(capture);
+        capture = NULL;
+    }
+    int rc = capture_connect(target_node);
+    /* The new capture starts INACTIVE (see nm_pw_open). When apps are
+       already recording NearMic the source stream never changes state
+       again, so on_source_state would never activate it - activate here
+       from the live state instead. */
+    if (rc == 0 && capture) {
+        int live = atomic_load_explicit(&source_live, memory_order_acquire);
+        if (live) api.pw_stream_set_active(capture, 1);
+    }
+    api.pw_thread_loop_unlock(loop);
+    if (rc != 0) {
+        snprintf(errbuf, sizeof errbuf, "capture reconnect to %s failed", target_node);
+        return -1;
+    }
+    return 0;
+}
+
 int nm_pw_open(const char *target_node) {
     errbuf[0] = 0;
     if (load_api() != 0) return -1;
@@ -335,23 +391,7 @@ int nm_pw_open(const char *target_node) {
         return -1;
     }
 
-    uint8_t cap_buf[1024];
-    struct spa_pod_builder cap_b = SPA_POD_BUILDER_INIT(cap_buf, sizeof cap_buf);
-    const struct spa_pod *cap_params[1] = {audio_format(&cap_b)};
-    struct pw_properties *cap_props = api.pw_properties_new(
-        PW_KEY_MEDIA_TYPE, "Audio",
-        PW_KEY_MEDIA_CATEGORY, "Capture",
-        PW_KEY_MEDIA_ROLE, "DSP",
-        PW_KEY_NODE_NAME, "nearmic-capture",
-        NULL);
-    /* An empty target must not autoconnect. NearMic is often the default
-       source, and autoconnect would feed the virtual mic back into itself. */
-    int have_target = target_node && target_node[0] && strcmp(target_node, "nearmic") != 0;
-    if (have_target) api.pw_properties_set(cap_props, PW_KEY_TARGET_OBJECT, target_node);
-    enum pw_stream_flags cap_flags = PW_STREAM_FLAG_MAP_BUFFERS | PW_STREAM_FLAG_RT_PROCESS | PW_STREAM_FLAG_INACTIVE;
-    if (have_target) cap_flags |= PW_STREAM_FLAG_AUTOCONNECT;
-    capture = api.pw_stream_new_simple(api.pw_thread_loop_get_loop(loop), "nearmic-capture", cap_props, &capture_events, NULL);
-    if (!capture || api.pw_stream_connect(capture, PW_DIRECTION_INPUT, PW_ID_ANY, cap_flags, cap_params, 1) != 0) {
+    if (capture_connect(target_node) != 0) {
         snprintf(errbuf, sizeof errbuf, "capture stream failed");
         api.pw_thread_loop_unlock(loop);
         return -1;

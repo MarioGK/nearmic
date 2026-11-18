@@ -59,10 +59,15 @@ audio blocks, so most config edits need no restart:
 ```sh
 nearmic status
 nearmic engine rnnoise
+nearmic source NODE          # switch microphone live (wpctl status lists them)
 nearmic mode bypass          # raw voice, same delay
 nearmic listen on            # headphones only; speakers would feed the mic
 nearmic quit
 ```
+
+The console has a microphone picker in the Config card: every source
+PipeWire sees, one click, switched live — apps keep recording NearMic
+through the switch, and the choice persists.
 
 ## The dashboard
 
