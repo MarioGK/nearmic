@@ -642,12 +642,16 @@ pub fn runDaemon(allocator: std.mem.Allocator) !void {
 
     var id_buf: [16]u8 = undefined;
     var waited: usize = 0;
-    while (waited < 50 and nm_pw_node_id() == 0) : (waited += 1) std.time.sleep(20 * std.time.ns_per_ms);
+    while (waited < 250 and nm_pw_node_id() == 0) : (waited += 1) std.time.sleep(20 * std.time.ns_per_ms);
     const node = nm_pw_node_id();
     const node_text = std.fmt.bufPrint(&id_buf, "{d}", .{node}) catch "";
     const restore = if (std.posix.getenv("NEARMIC_NO_DEFAULT") == null) previousDefault(allocator) else null;
     defer if (restore) |id| allocator.free(id);
-    if (node != 0 and std.posix.getenv("NEARMIC_NO_DEFAULT") == null) setDefault(allocator, node_text);
+    if (node != 0 and std.posix.getenv("NEARMIC_NO_DEFAULT") == null) {
+        setDefault(allocator, node_text);
+    } else if (std.posix.getenv("NEARMIC_NO_DEFAULT") == null) {
+        std.debug.print("nearmic: NearMic source node id never arrived; not setting the default source\n", .{});
+    }
 
     const hw = accel.probe();
     std.debug.print("NearMic {s} is running ({s}, {d} sample delay, profile {s}, {d} dsp threads, cpu budget {d:.2}, simd {s}). Pick NearMic as the microphone.\n", .{
