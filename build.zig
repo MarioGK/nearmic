@@ -6,8 +6,30 @@ pub fn build(b: *std.Build) void {
     const shipped = b.option([]const u8, "engine", "Shipped default engine. The runtime engine comes from config.toml") orelse "deepfilter";
     const bundle = b.option(bool, "bundle", "Statically link RNNoise and DeepFilterNet") orelse false;
 
+    // `nearmic install` is self-contained: the dashboard, the config template
+    // and both user units are compiled into the binary, so a single copy of it
+    // can install the whole desktop stack without the repository.
+    const assets = b.addWriteFiles();
+    _ = assets.addCopyFile(b.path("dash/index.html"), "index.html");
+    _ = assets.addCopyFile(b.path("dash/nearmic-dash.py"), "nearmic-dash.py");
+    _ = assets.addCopyFile(b.path("config/nearmic-config.toml"), "nearmic-config.toml");
+    _ = assets.addCopyFile(b.path("systemd/nearmic.service"), "nearmic.service");
+    _ = assets.addCopyFile(b.path("systemd/nearmic-dash.service"), "nearmic-dash.service");
+    _ = assets.add("assets.zig",
+        \\pub const dash_index_html = @embedFile("index.html");
+        \\pub const dash_nearmic_dash_py = @embedFile("nearmic-dash.py");
+        \\pub const config_template = @embedFile("nearmic-config.toml");
+        \\pub const unit_nearmic = @embedFile("nearmic.service");
+        \\pub const unit_nearmic_dash = @embedFile("nearmic-dash.service");
+        \\
+    );
+    const assets_mod = b.createModule(.{
+        .root_source_file = assets.getDirectory().path(b, "assets.zig"),
+    });
+
     const libs = if (bundle) findBundle(b) else Bundle{};
     const exe = addExe(b, target, optimize, "nearmic", shipped, libs);
+    exe.root_module.addImport("nearmic_assets", assets_mod);
     b.installArtifact(exe);
 
     const run_cmd = b.addRunArtifact(exe);
@@ -20,12 +42,14 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
+    tests.root_module.addImport("nearmic_assets", assets_mod);
     linkRuntime(b, tests, shipped, libs);
     b.step("test", "Run unit tests").dependOn(&b.addRunArtifact(tests).step);
 
     // The helper exe keeps the historical nearmic-bakeoff name (bench/EXTERNAL.md
     // references it); it now runs the deterministic bench in table mode.
     const bake = addExe(b, target, optimize, "nearmic-bakeoff", shipped, libs);
+    bake.root_module.addImport("nearmic_assets", assets_mod);
     const bake_run = b.addRunArtifact(bake);
     bake_run.addArgs(&.{ "bench", "--write", "bench/RESULTS.md" });
     bake_run.setCwd(.{ .cwd_relative = b.build_root.path orelse "." });

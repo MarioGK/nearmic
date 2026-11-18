@@ -1,4 +1,5 @@
 const std = @import("std");
+const assets = @import("nearmic_assets");
 const config = @import("config.zig");
 
 pub const Options = struct {
@@ -15,24 +16,16 @@ pub fn unitPath(allocator: std.mem.Allocator, home: []const u8) ![]u8 {
     return std.fmt.allocPrint(allocator, "{s}/.config/systemd/user/nearmic.service", .{home});
 }
 
-pub fn desktopPath(allocator: std.mem.Allocator, home: []const u8) ![]u8 {
-    return std.fmt.allocPrint(allocator, "{s}/.local/share/applications/nearmic.desktop", .{home});
+pub fn dashUnitPath(allocator: std.mem.Allocator, home: []const u8) ![]u8 {
+    return std.fmt.allocPrint(allocator, "{s}/.config/systemd/user/nearmic-dash.service", .{home});
 }
 
-pub fn serviceText(allocator: std.mem.Allocator, exe: []const u8) ![]u8 {
-    return std.fmt.allocPrint(allocator,
-        \\[Unit]
-        \\Description=NearMic virtual microphone
-        \\After=pipewire.service
-        \\
-        \\[Service]
-        \\ExecStart={s} run
-        \\Restart=on-failure
-        \\
-        \\[Install]
-        \\WantedBy=default.target
-        \\
-    , .{exe});
+pub fn dashPath(allocator: std.mem.Allocator, home: []const u8) ![]u8 {
+    return std.fmt.allocPrint(allocator, "{s}/.local/share/nearmic/dash", .{home});
+}
+
+pub fn desktopPath(allocator: std.mem.Allocator, home: []const u8) ![]u8 {
+    return std.fmt.allocPrint(allocator, "{s}/.local/share/applications/nearmic.desktop", .{home});
 }
 
 pub fn desktopText(allocator: std.mem.Allocator, exe: []const u8) ![]u8 {
@@ -64,6 +57,43 @@ fn writeFresh(path: []const u8, data: []const u8) !void {
     try file.writeAll(data);
 }
 
+fn writeFreshMode(path: []const u8, data: []const u8, mode: std.fs.File.Mode) !void {
+    try writeFresh(path, data);
+    const file = try std.fs.cwd().openFile(path, .{});
+    defer file.close();
+    try file.chmod(mode);
+}
+
+/// node.name of the current default source, so a fresh config can pin the
+/// real microphone instead of racing PipeWire on the next start. Returns null
+/// when wpctl is missing, fails, or the default is NearMic itself.
+fn defaultSourceNode(allocator: std.mem.Allocator) ?[]u8 {
+    const res = std.process.Child.run(.{
+        .allocator = allocator,
+        .argv = &.{ "wpctl", "inspect", "@DEFAULT-SOURCE@" },
+    }) catch return null;
+    defer allocator.free(res.stdout);
+    defer allocator.free(res.stderr);
+    const text = res.stdout;
+    const marker = "node.name = \"";
+    const at = std.mem.indexOf(u8, text, marker) orelse return null;
+    const rest = text[at + marker.len ..];
+    const end = std.mem.indexOfScalar(u8, rest, '"') orelse return null;
+    const name = rest[0..end];
+    if (name.len == 0 or std.mem.eql(u8, name, "nearmic")) return null;
+    return allocator.dupe(u8, name) catch null;
+}
+
+fn seedConfigText(allocator: std.mem.Allocator, template: []const u8) ![]u8 {
+    const node = defaultSourceNode(allocator);
+    defer if (node) |n| allocator.free(n);
+    if (node == null) return allocator.dupe(u8, template);
+    const rendered = std.fmt.allocPrint(allocator, "source = \"{s}\"", .{node.?}) catch
+        return allocator.dupe(u8, template);
+    defer allocator.free(rendered);
+    return std.mem.replaceOwned(u8, allocator, template, "source = \"\"", rendered);
+}
+
 pub fn installUser(allocator: std.mem.Allocator, opts: Options) !void {
     const dest = try binPath(allocator, opts.home);
     defer allocator.free(dest);
@@ -78,11 +108,24 @@ pub fn installUser(allocator: std.mem.Allocator, opts: Options) !void {
         try file.chmod(0o755);
     }
 
+    // The full desktop units (Restart=always, LimitRTPRIO, %h ExecStart),
+    // byte-identical to systemd/*.service in the repository.
     const unit = try unitPath(allocator, opts.home);
     defer allocator.free(unit);
-    const unit_body = try serviceText(allocator, dest);
-    defer allocator.free(unit_body);
-    try writeFresh(unit, unit_body);
+    try writeFresh(unit, assets.unit_nearmic);
+    const dash_unit = try dashUnitPath(allocator, opts.home);
+    defer allocator.free(dash_unit);
+    try writeFresh(dash_unit, assets.unit_nearmic_dash);
+
+    // Dashboard, compiled into this binary: no repository needed to install.
+    const dash_dir = try dashPath(allocator, opts.home);
+    defer allocator.free(dash_dir);
+    const dash_py = try std.fmt.allocPrint(allocator, "{s}/nearmic-dash.py", .{dash_dir});
+    defer allocator.free(dash_py);
+    try writeFreshMode(dash_py, assets.dash_nearmic_dash_py, 0o755);
+    const dash_html = try std.fmt.allocPrint(allocator, "{s}/index.html", .{dash_dir});
+    defer allocator.free(dash_html);
+    try writeFresh(dash_html, assets.dash_index_html);
 
     const desktop = try desktopPath(allocator, opts.home);
     defer allocator.free(desktop);
@@ -96,13 +139,17 @@ pub fn installUser(allocator: std.mem.Allocator, opts: Options) !void {
     if (std.fs.cwd().openFile(cfg, .{})) |file| {
         file.close();
     } else |err| switch (err) {
-        error.FileNotFound => try writeFresh(cfg, config.default_text),
+        error.FileNotFound => {
+            const seeded = try seedConfigText(allocator, assets.config_template);
+            defer allocator.free(seeded);
+            try writeFresh(cfg, seeded);
+        },
         else => return err,
     }
 
     if (!opts.start_service) return;
     try systemctl(allocator, &.{ "systemctl", "--user", "daemon-reload" });
-    try systemctl(allocator, &.{ "systemctl", "--user", "enable", "--now", "nearmic.service" });
+    try systemctl(allocator, &.{ "systemctl", "--user", "enable", "--now", "nearmic.service", "nearmic-dash.service" });
 }
 
 fn systemctl(allocator: std.mem.Allocator, argv: []const []const u8) !void {
@@ -118,7 +165,7 @@ fn systemctl(allocator: std.mem.Allocator, argv: []const []const u8) !void {
     }
 }
 
-test "installer writes unit desktop and config once" {
+test "installer writes the full desktop stack and never reseeds config" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -137,28 +184,31 @@ test "installer writes unit desktop and config once" {
 
     const unit = try unitPath(std.testing.allocator, root);
     defer std.testing.allocator.free(unit);
-    const unit_body = try std.fs.cwd().readFileAlloc(std.testing.allocator, unit, 4096);
+    const unit_body = try std.fs.cwd().readFileAlloc(std.testing.allocator, unit, 8192);
     defer std.testing.allocator.free(unit_body);
-    try std.testing.expect(std.mem.indexOf(u8, unit_body, "After=pipewire.service") != null);
-    try std.testing.expect(std.mem.indexOf(u8, unit_body, "Restart=on-failure") != null);
-    try std.testing.expect(std.mem.indexOf(u8, unit_body, "Restart=always") == null);
+    try std.testing.expectEqualStrings(assets.unit_nearmic, unit_body);
+    try std.testing.expect(std.mem.indexOf(u8, unit_body, "Restart=always") != null);
+    try std.testing.expect(std.mem.indexOf(u8, unit_body, "LimitRTPRIO=95") != null);
     try std.testing.expect(std.mem.indexOf(u8, unit_body, "WantedBy=default.target") != null);
-    const exec_line = try std.fmt.allocPrint(std.testing.allocator, "ExecStart={s} run\n", .{dest});
-    defer std.testing.allocator.free(exec_line);
-    try std.testing.expect(std.mem.indexOf(u8, unit_body, exec_line) != null);
 
-    const desktop = try desktopPath(std.testing.allocator, root);
-    defer std.testing.allocator.free(desktop);
-    const desktop_body = try std.fs.cwd().readFileAlloc(std.testing.allocator, desktop, 4096);
-    defer std.testing.allocator.free(desktop_body);
-    const desktop_exec = try std.fmt.allocPrint(std.testing.allocator, "Exec={s}\n", .{dest});
-    defer std.testing.allocator.free(desktop_exec);
-    try std.testing.expect(std.mem.indexOf(u8, desktop_body, desktop_exec) != null);
+    const dash_unit = try dashUnitPath(std.testing.allocator, root);
+    defer std.testing.allocator.free(dash_unit);
+    const dash_unit_body = try std.fs.cwd().readFileAlloc(std.testing.allocator, dash_unit, 8192);
+    defer std.testing.allocator.free(dash_unit_body);
+    try std.testing.expectEqualStrings(assets.unit_nearmic_dash, dash_unit_body);
+
+    const dash_dir = try dashPath(std.testing.allocator, root);
+    defer std.testing.allocator.free(dash_dir);
+    const dash_html = try std.fmt.allocPrint(std.testing.allocator, "{s}/index.html", .{dash_dir});
+    defer std.testing.allocator.free(dash_html);
+    const dash_html_body = try std.fs.cwd().readFileAlloc(std.testing.allocator, dash_html, 1 << 20);
+    defer std.testing.allocator.free(dash_html_body);
+    try std.testing.expect(std.mem.indexOf(u8, dash_html_body, "<!doctype html>") != null);
 
     const cfg = try config.configPath(std.testing.allocator, root);
     defer std.testing.allocator.free(cfg);
     try std.testing.expect(std.mem.endsWith(u8, cfg, "/.config/nearmic/config.toml"));
-    const cfg_body = try std.fs.cwd().readFileAlloc(std.testing.allocator, cfg, 8192);
+    const cfg_body = try std.fs.cwd().readFileAlloc(std.testing.allocator, cfg, 16384);
     defer std.testing.allocator.free(cfg_body);
     try std.testing.expect(std.mem.indexOf(u8, cfg_body, "engine = \"deepfilter\"") != null);
 

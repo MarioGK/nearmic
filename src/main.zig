@@ -10,10 +10,13 @@ const weights = @import("weights.zig");
 fn usage() void {
     std.debug.print(
         \\NearMic {s}
-        \\Live virtual microphone for a far Comica VM40. One binary, Linux and PipeWire.
+        \\Live virtual microphone: the real mic, cleaned, as a PipeWire source.
         \\
-        \\  nearmic                     install the user service and start it
-        \\  nearmic setup               same as no arguments
+        \\  nearmic install             install everything and start it:
+        \\                              ~/.local/bin/nearmic, the systemd --user
+        \\                              units (nearmic + dashboard), the console
+        \\                              on http://127.0.0.1:8080/, a seeded config
+        \\  nearmic setup               same as install
         \\  nearmic run                 the daemon (what the service runs)
         \\  nearmic engines
         \\  nearmic engine NAME
@@ -37,7 +40,7 @@ fn usage() void {
     , .{app.version});
 }
 
-fn setup(allocator: std.mem.Allocator) !void {
+fn installCmd(allocator: std.mem.Allocator) !void {
     const exe = try std.fs.selfExePathAlloc(allocator);
     defer allocator.free(exe);
     const home = std.posix.getenv("HOME") orelse return error.NoHome;
@@ -53,7 +56,14 @@ fn setup(allocator: std.mem.Allocator) !void {
         },
         else => return err,
     };
-    std.debug.print("NearMic {s} is installed. The user service runs ~/.local/bin/nearmic run.\n", .{app.version});
+    std.debug.print(
+        \\NearMic {s} is installed and running.
+        \\  microphone:  systemctl --user status nearmic
+        \\  console:     http://127.0.0.1:8080/
+        \\  check:       nearmic status && wpctl status
+        \\Pick "NearMic" as the microphone in Discord / OBS / the browser.
+        \\
+    , .{app.version});
 }
 
 fn liveOrSave(allocator: std.mem.Allocator, command: []const u8, key: []const u8, rendered: []const u8) !void {
@@ -118,8 +128,8 @@ pub fn main() !void {
         usage();
         return;
     }
-    if (args.len == 1 or std.mem.eql(u8, args[1], "setup")) {
-        try setup(allocator);
+    if (std.mem.eql(u8, args[1], "install") or std.mem.eql(u8, args[1], "setup")) {
+        try installCmd(allocator);
         return;
     }
     if (std.mem.eql(u8, args[1], "run")) {
