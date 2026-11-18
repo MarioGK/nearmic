@@ -33,7 +33,10 @@ CONFIG_KEYS = ("profile", "engine", "mode", "listen", "gain_db", "source",
 state = {"ts": 0}
 lock = threading.Lock()
 last_client = 0.0
-levels = {"l": -120.0, "pl": -120.0, "ok": False}
+levels = {
+    "raw": {"l": -120.0, "pl": -120.0, "ok": False},
+    "out": {"l": -120.0, "pl": -120.0, "ok": False},
+}
 
 
 def rd(path, default=""):
@@ -201,29 +204,25 @@ def slow():
     }
 
 
-# ------------------------------------------------------------- level meter
-def meter():
-    """Peak/RMS of the configured capture source while a browser is watching.
-
-    The node comes from the `source=` key of `nearmic status` (the configured
-    real microphone); when the daemon runs with an empty source the meter taps
-    the published processed `nearmic` source instead.
-    """
+# ------------------------------------------------------------- level meters
+def meter_tap(key, node_of):
+    """Peak/RMS of one node while a browser is watching. Runs twice: `raw`
+    taps the configured capture source (the real microphone) and `out` taps
+    the published `nearmic` source (the processed signal), so the two graphs
+    show exactly what the chain does."""
     while True:
         if time.time() - last_client > 15:
-            levels["ok"] = False
+            levels[key]["ok"] = False
             time.sleep(1)
             continue
-        kv = status_kv()
-        node = kv.get("source", "").strip() if kv else ""
-        if kv and not node:
-            node = "nearmic"
+        node = node_of()
         if not node:
-            levels["ok"] = False
+            levels[key]["ok"] = False
             time.sleep(3)
             continue
         try:
-            p = subprocess.Popen(["pw-record", "--target", node, "-P", "node.name=nearmic-dash-meter",
+            p = subprocess.Popen(["pw-record", "--target", node,
+                                  "-P", "node.name=nearmic-dash-meter-" + key,
                                   "--rate", "48000", "--channels", "1", "--format", "s16", "--raw", "-"],
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         except OSError:
@@ -231,6 +230,7 @@ def meter():
             continue
         chunk = 4800 * 2  # 100 ms of mono s16
         fed = False
+        last_resolve = time.time()
         try:
             while time.time() - last_client <= 15:
                 buf = p.stdout.read(chunk)
@@ -240,14 +240,31 @@ def meter():
                 ch = struct.unpack("<%dh" % (len(buf) // 2), buf)
                 peak = max(1, max(abs(min(ch)), abs(max(ch))))
                 rms = max(1.0, math.sqrt(sum(x * x for x in ch[::4]) / (len(ch) // 4)))
-                levels["l"] = round(20 * math.log10(rms / 32768.0), 1)
-                levels["pl"] = round(20 * math.log10(peak / 32768.0), 1)
-                levels["ok"] = True
+                levels[key]["l"] = round(20 * math.log10(rms / 32768.0), 1)
+                levels[key]["pl"] = round(20 * math.log10(peak / 32768.0), 1)
+                levels[key]["ok"] = True
+                # Follow a live source switch: re-resolve every 2 s and reopen
+                # the tap on the new node as soon as it changes, instead of
+                # showing the old microphone until the tab is closed.
+                if time.time() - last_resolve >= 2:
+                    last_resolve = time.time()
+                    if node_of() != node:
+                        break
         finally:
             p.kill()
             p.wait()
-            levels["ok"] = False
-        time.sleep(1 if fed else 3)
+            levels[key]["ok"] = False
+        time.sleep(0.2 if fed else 3)
+
+
+def raw_node():
+    """The configured real microphone, from `nearmic status`."""
+    kv = status_kv()
+    return kv.get("source", "").strip() if kv else ""
+
+
+def out_node():
+    return "nearmic"
 
 
 def sampler():
@@ -413,5 +430,6 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     os.environ.setdefault("XDG_RUNTIME_DIR", "/run/user/%d" % os.getuid())
     threading.Thread(target=sampler, daemon=True).start()
-    threading.Thread(target=meter, daemon=True).start()
+    threading.Thread(target=meter_tap, args=("raw", raw_node), daemon=True).start()
+    threading.Thread(target=meter_tap, args=("out", out_node), daemon=True).start()
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
