@@ -1,9 +1,13 @@
 [Unit]
 Description=NearMic virtual microphone (local PipeWire client)
 # NearMic captures the real microphone and publishes the processed "nearmic"
-# source; it only needs PipeWire to be up first, never manages it.
-Wants=pipewire.service
-After=pipewire.service
+# source; it needs PipeWire and WirePlumber up first (and stops before them
+# on shutdown so it can restore the previous default source), and restarts
+# with PipeWire if the audio server ever restarts.
+Wants=pipewire.service wireplumber.service
+After=pipewire.service wireplumber.service
+PartOf=pipewire.service
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -19,4 +23,4 @@ RestartSec=2
 LimitRTPRIO=95
 
 [Install]
-WantedBy=default.target
+WantedBy=default.target pipewire.service

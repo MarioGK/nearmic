@@ -14,6 +14,16 @@ if [ ! -f "$TP/rnnoise/librnnoise.a" ]; then
   sh scripts/build-rnnoise.sh
 fi
 
+if [ ! -f "$TP/fastenhancer/libfe.a" ]; then
+  # Optional and slower to rebuild than to skip: needs cmake and a GNU C
+  # compiler. Skipped when either is missing, so the bundle still completes.
+  if command -v cmake >/dev/null 2>&1 && command -v cc >/dev/null 2>&1; then
+    sh scripts/build-fastenhancer.sh
+  else
+    echo "cmake or cc not found; not staging faster-enhancer.c" >&2
+  fi
+fi
+
 if [ ! -f "$TP/dpdfnet/libdpdfnet.a" ]; then
   if [ -f /tmp/dpdf-build/libdpdfnet.a ] && [ -f /tmp/hushmic/crates/hushmic-denoiser/native/include/dpdfnet.h ]; then
     cp /tmp/dpdf-build/libdpdfnet.a "$TP/dpdfnet/libdpdfnet.a"

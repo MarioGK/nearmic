@@ -7,7 +7,7 @@ dependencies are present.
 
 ## 0. Prerequisites
 
-Already satisfied on this machine (verified 2026-11-17):
+Already satisfied on this machine (verified 2026-11-23):
 
 - PipeWire + WirePlumber user session (`wpctl status` answers).
 - `systemd --user` session (`systemctl --user status` answers).
@@ -16,6 +16,7 @@ Already satisfied on this machine (verified 2026-11-17):
   — **not on PATH**; scripts find it via `$ZIG` or the pinned fallback, and
   `zig build` must be invoked with the full path.
 - `git` (RNNoise sources are cloned on first use).
+- `cmake` and `gcc` 16.2 (the optional FastEnhancer staging).
 
 Only needed for the optional DeepFilterNet3 staging:
 `rustup` and `cargo-zigbuild` (`cargo install cargo-zigbuild`).
@@ -41,6 +42,19 @@ scripts/build-deepfilter.sh
 Builds libDF with the DeepFilterNet3 model **embedded** and stages
 `third_party/deepfilter/libdf.a`. Without this step the binary still builds
 and runs with RNNoise; with it, `engine = "deepfilter"` works out of the box.
+
+Optional, the low-delay engine:
+
+```sh
+scripts/build-fastenhancer.sh
+```
+
+Builds [faster-enhancer.c](https://github.com/kdrkdrkdr/faster-enhancer.c)
+(the int8 C runtime for FastEnhancer-Medium, 48 kHz) with cmake and gcc and
+stages `third_party/fastenhancer/`. The weights are embedded in the binary.
+With it, `engine = "fastenhancer"` adds 26.7 ms of delay against 45.3 ms for
+DeepFilterNet3, at about 0.9 ms of CPU per 6.7 ms frame on this machine. It
+needs AVX2, FMA and F16C; `nearmic engines` says so when the CPU lacks them.
 
 ## 2. Build and test
 
@@ -69,22 +83,29 @@ dashboard (`~/.local/share/nearmic/dash/`), seeds
 `~/.config/nearmic/config.toml` (an existing config is never overwritten),
 then enables and starts both units.
 
-## 4. Point it at the real microphone
+## 4. Microphone choice
+
+NearMic follows the system default microphone by default: `source` ships
+empty, the daemon resolves the default at start and re-checks it while it
+runs, so plugging a headset or `wpctl set-default` is picked up live.
+
+To pin a specific input instead, find its `node.name` and put it in
+`~/.config/nearmic/config.toml`:
 
 ```sh
 wpctl status                                   # Audio -> Sources
 wpctl inspect @DEFAULT-SOURCE@ | grep node.name
 ```
 
-Put that `node.name` in `~/.config/nearmic/config.toml`:
-
 ```toml
 source = "alsa_input.usb-...."
 engine = "deepfilter"     # or "rnnoise" for the lighter fallback
 ```
 
-`source` applies the next time the daemon starts; the other keys reload
-between audio blocks. Then restart and check:
+A config edit applies the next time the daemon starts; the other keys reload
+between audio blocks. Live instead of on restart: `nearmic source NODE` pins,
+`nearmic source default` clears back to following (the console's override
+checkbox does the same). Then restart and check:
 
 ```sh
 systemctl --user restart nearmic
@@ -99,23 +120,34 @@ nearmic status                     # engine, source, streaming, underruns
 nearmic doctor                     # pipewire_library=present, daemon=running
 nearmic engines
 nearmic qa
+nearmic latency low|normal     # live; watch latency_ms and underruns
 scripts/bench-consistency.sh
 ```
 
-Expected on this machine (all observed 2026-11-17): both units
+Expected on this machine (all observed 2026-11-23): both units
 `active (running)`; `nearmic doctor` prints `pipewire_library=present`,
-`simd=sse cpu_model=znver3`, `daemon=running`; `streaming=0` until an app
-actually records the NearMic source; `qa passed`; the bench gate reports
-"10 json runs and 2 table runs byte-identical".
+`simd=avx2 cpu_model=znver3`, `daemon=running`; `streaming=0` until an app
+records the NearMic source or the monitor is on; `qa passed`; the bench gate
+reports "10 json runs and 2 table runs byte-identical"; `nearmic status`
+shows `latency=low`, `reserve=512`, `cycle=256`, `cpu_budget=0.60` and
+`underruns=0`.
 
 Pick **NearMic** as the microphone in the application, and turn off the
 app's own noise suppression so two denoisers do not fight.
 
 ## 6. Dashboard
 
-Open `http://127.0.0.1:8080/`. It shows CPU, memory, temperatures, the
-NearMic process, its live status and config, and an input level meter. It
-samples only while a browser is watching. Port override:
+Open `http://127.0.0.1:8080/`. The first card is the **Live test**: a
+FastEnhancer on/off switch, **Hear it live** (plays the processed voice to
+the default output device; headphones only), Processed / Raw / Mute, and Low
+latency / Normal. The big number is NearMic's delay, with the engine, the
+output reserve and the PipeWire cycle under it, and PipeWire's own figures
+for the path to the microphone and to the apps or headphones in the total
+line. Every switch lands within one audio block, and raw keeps the engine's
+delay, so you can flip it while you talk. The other cards show CPU, memory,
+the engine state, both level meters, the services and the config with the
+microphone picker. It samples only while a browser is watching (and its
+output meter keeps the daemon streaming meanwhile). Port override:
 `NEARMIC_DASH_PORT` (then `systemctl --user edit nearmic-dash` or your own
 drop-in).
 
@@ -126,14 +158,31 @@ drop-in).
   realtime, install the `realtime-privileges` package, add your user to the
   `realtime` group, and re-login. This matters for underrun-free capture at
   high load, not for basic function.
+- **Journal says "SCHED_FIFO 10 not granted (RLIMIT_RTTIME is 0)"** —
+  `rtkit-daemon` is running. PipeWire then lowers RLIMIT_RTTIME to 0 in its
+  clients, and the kernel kills a process whose realtime thread is caught
+  running. NearMic keeps its PipeWire threads out of realtime for that
+  reason and works normally; it just cannot run its worker at `SCHED_FIFO`.
+- **The service restarts every minute (`code=killed, status=9/KILL`), or a
+  second after an app starts recording** — a realtime thread under
+  RLIMIT_RTTIME 0. Not a crash: there is no core and nothing else in the
+  journal. Check that the installed binary is the current one
+  (`cmp zig-out/bin/nearmic ~/.local/bin/nearmic`, then
+  `systemctl --user restart nearmic`); builds before 2026-11-23 let PipeWire
+  run their callbacks at realtime priority and die this way while
+  `rtkit-daemon` runs.
+- **`underruns` climbs in the dashboard** — the worker is missing its
+  deadline. Switch latency to Normal, or give the worker realtime priority
+  (above).
 - **`nearmic doctor` says `pipewire_library=missing`** — the binary was
   built without the glibc runtime link; rebuild the ReleaseFast fallback
   and rerun `scripts/install-desktop.sh`.
 - **`streaming=0` while you expect audio** — nobody is recording the
   NearMic source. Open an app that records and select NearMic; the worker
   stops computing on purpose when nobody listens.
-- **Wrong microphone captured** — set `source` explicitly (step 4). An empty
-  `source` grabs whichever source was default when the daemon started.
+- **Wrong microphone captured** — pin it with `nearmic source NODE` (step 4).
+  An empty `source` follows the system default, re-checked while the daemon
+  runs.
 - **The dashboard first `/api` returns `{"ts": 0}`** — the sampler is idle
   by design; it fills in on the next request within a few seconds.
 - **Units not found after editing them** — `systemctl --user daemon-reload`,

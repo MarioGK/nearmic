@@ -11,8 +11,10 @@ The chain that ships is DeepFilterNet3 (full-band 48 kHz, embedded in the
 binary, no model file at runtime) followed by a voice post stage tuned for a
 loud, close-sounding voice: a high-pass/EQ, a speech gate keyed on the
 engine's own speech detector, a speech-gated gain rider, and a look-ahead
-limiter. RNNoise is the lighter fallback engine; `leveler`, `dsp` and
-`dsp-dereverb` are built in. Why this chain: [docs/QUALITY.md](docs/QUALITY.md).
+limiter. `fastenhancer` (FastEnhancer-Medium, 48 kHz, embedded) is the
+low-delay alternative at 26.7 ms against 45.3 ms; RNNoise is the lighter
+fallback engine; `leveler`, `dsp` and `dsp-dereverb` are built in. Why this
+chain: [docs/QUALITY.md](docs/QUALITY.md).
 
 Install steps for a clean machine: [docs/SETUP.md](docs/SETUP.md).
 
@@ -25,6 +27,7 @@ expected at `~/.local/share/nearmic-tools/zig-x86_64-linux-0.14.1/zig`
 ```sh
 scripts/build-rnnoise.sh        # stages third_party/rnnoise/
 scripts/build-deepfilter.sh     # optional, stages DeepFilterNet3
+scripts/build-fastenhancer.sh   # optional (cmake + gcc), stages FastEnhancer-Medium
 ~/.local/share/nearmic-tools/zig-x86_64-linux-0.14.1/zig build \
   -Doptimize=ReleaseFast -Dbundle=true -Dcpu=x86_64_v3
 scripts/install-desktop.sh      # binary, user units, dashboard, config seed
@@ -38,7 +41,7 @@ and the config template are compiled into the binary:
 ```sh
 ~/.local/share/nearmic-tools/zig-x86_64-linux-0.14.1/zig build \
   -Doptimize=ReleaseFast -Dbundle=true -Dcpu=x86_64_v3
-zig-out/bin/nearmic install     # ~/.local/bin, units, dashboard, config, enable --now
+zig-out/bin/nearmic install     # ~/.local/bin, units, dashboard, config, enable and restart
 ```
 
 Then point NearMic at the real microphone and check it:
@@ -53,15 +56,16 @@ systemctl --user status nearmic nearmic-dash
 
 Pick **NearMic** as the microphone in the app. Turn off the noise suppressor
 in Discord or the browser so two denoisers do not fight. The daemon reloads
-`engine`, `mode`, `listen`, `gain_db`, `threads` and `cpu_budget` between
-audio blocks, so most config edits need no restart:
+`engine`, `mode`, `listen`, `gain_db`, `latency`, `threads` and `cpu_budget`
+between audio blocks, so most config edits need no restart:
 
 ```sh
 nearmic status
-nearmic engine rnnoise
+nearmic engine fastenhancer  # 26.7 ms of delay; deepfilter has 45.3 ms
 nearmic source NODE          # switch microphone live (wpctl status lists them)
 nearmic mode bypass          # raw voice, same delay
 nearmic listen on            # headphones only; speakers would feed the mic
+nearmic latency low          # 256-sample PipeWire cycle, 10.7 ms of reserve
 nearmic quit
 ```
 
@@ -73,18 +77,29 @@ through the switch, and the choice persists.
 
 The NearMic Console is served on `http://127.0.0.1:8080/` by the
 `nearmic-dash` user unit. It is about the NearMic application, not the
-machine: the daemon's CPU and memory, its live engine status, services,
-config with the microphone picker, an input level meter, and the A/B test.
-Python standard library only, bound to localhost. It samples only while a
-page is actually open (a client asked within the last 15 s), so a closed tab
-costs nothing.
+machine: a live test card with the latency, the daemon's CPU and memory, its
+live engine status, the input and output level meters, services, and config
+with the microphone picker. Python standard library only, bound to
+localhost. It samples only while a page is actually open (a client asked
+within the last 15 s), so a closed tab costs nothing.
 
-The **Microphone A/B test** card records the same room twice — once through
-NearMic, once from the raw configured microphone — and plays both takes back
-with peak/RMS levels. A silent take gets a warning pointing at the input
-meter: usually the mic is muted at the headset, or the wrong microphone is
-selected in the picker. Endpoints: `/mictest/start?src=nearmic|raw`,
-`/mictest/status`, `/mictest/play/<src>`.
+The **Live test** card is the first panel, for testing by ear while you talk:
+
+- **FastEnhancer** switches the engine between `fastenhancer` and the one
+  that ran before (`deepfilter` out of the box).
+- **Hear it live** turns on `listen`, so the processed voice plays on the
+  default output device. It asks once for headphones; speakers would feed the
+  microphone. It works on its own: no app has to record NearMic.
+- **Processed / Raw / Mute** is `mode`. Raw is the bypass, delayed to match
+  the engine, so flipping it while talking is an instant A/B.
+- **Low latency / Normal** is `latency`, switched live.
+- The big number is NearMic's delay — engine, output reserve and one PipeWire
+  cycle — with the parts listed under it and PipeWire's own figures for the
+  path to the microphone and to the apps or headphones added in the total.
+  `underruns` staying at 0 is the check that the latency mode is keeping up.
+
+Endpoints: `/engine/set?name=`, `/mode/set?name=`, `/listen/set?on=`,
+`/latency/set?mode=`.
 
 ## The benchmark
 
@@ -119,12 +134,13 @@ a bug.
 
 The neural engine returns clean but quiet speech. The post stage makes it
 loud and close without pumping the room: the gain rider lifts only while
-speech is present (2 s window, up to +12 dB, +9 dB trim), a 12 dB gate fades
-the residual noise between phrases, and a limiter with 256 samples of
-look-ahead (-2 dBFS ceiling) catches peaks before they reach the output, so
-the voice can be loud without flat-topped popping. The default EQ
-`hp:80,ls:230:4,pk:1300:0.9:-3,hs:6500:3` was fitted against the long-term
-spectrum of close speech; `NEARMIC_EQ` replaces it. Design and measurements:
+speech is present (2 s window, target -22 dBFS, up to +18 dB, +9 dB trim),
+a 12 dB gate fades the residual noise between phrases, and a limiter with
+256 samples of look-ahead (-1 dBFS ceiling) catches peaks before they reach
+the output, so the voice can be loud without flat-topped popping. The
+default EQ `hp:80,ls:230:4,pk:1300:0.9:-3,pk:3500:1.1:3,hs:6500:3` was
+fitted against the long-term spectrum of close speech, plus a +3 dB
+presence band at 3.5 kHz; `NEARMIC_EQ` replaces it. Design and measurements:
 [docs/QUALITY.md](docs/QUALITY.md).
 
 ## Limits

@@ -6,9 +6,10 @@ and systemd session for `nearmic status`, `pw-record` and `systemctl --user`.
 
 The console is about the NearMic application, not the machine: CPU, memory,
 engine state, services, config, the input meter, the microphone picker and
-the A/B test. Nothing is sampled while no browser is watching: the sampler
-thread sleeps until a client asked for data in the last 15 s, and the input
-meter (a pw-record tap on the configured capture source) only runs then.
+the live test (hear yourself with the FastEnhancer engine on or off, with
+the latency on screen). Nothing is sampled while no browser is watching: the
+sampler thread sleeps until a client asked for data in the last 15 s, and the
+input meter (a pw-record tap on the configured capture source) only runs then.
 """
 import glob
 import json
@@ -27,8 +28,16 @@ HOME = os.path.expanduser("~")
 NEARMIC = os.path.join(HOME, ".local/bin/nearmic")
 CONFIG = os.path.join(HOME, ".config/nearmic/config.toml")
 USER_UNITS = ["nearmic"]
-CONFIG_KEYS = ("profile", "engine", "mode", "listen", "gain_db", "source",
-               "threads", "cpu_budget")
+CONFIG_KEYS = ("profile", "engine", "mode", "listen", "gain_db", "latency",
+               "source", "threads", "cpu_budget")
+# Live-test switches: path -> (nearmic command, query key, allowed values or
+# None for any engine name).
+CONTROL = {
+    "/engine/set": ("engine", "name", None),
+    "/mode/set": ("mode", "name", ("suppress", "bypass", "mute")),
+    "/listen/set": ("listen", "on", ("0", "1")),
+    "/latency/set": ("latency", "mode", ("low", "normal")),
+}
 
 state = {"ts": 0}
 lock = threading.Lock()
@@ -124,6 +133,51 @@ def nearmic_status(now):
     return kv
 
 
+def engines_list():
+    """What this binary can run, from `nearmic engines`: name, available, and
+    the reason when it is not."""
+    res = []
+    for line in run([NEARMIC, "engines"]).splitlines():
+        parts = line.split()
+        if len(parts) < 2 or parts[1] not in ("yes", "no"):
+            continue
+        res.append({"name": parts[0], "ok": parts[1] == "yes",
+                    "reason": " ".join(parts[2:])})
+    return res
+
+
+def default_sink():
+    """Description of the sink the live monitor plays to: the starred one."""
+    audio = run(["wpctl", "status"])
+    audio = audio.split("\nVideo")[0] if audio else ""
+    inside = False
+    for line in audio.splitlines():
+        s = line.strip(" │├└─").strip()
+        if s.startswith("Sinks:"):
+            inside = True
+            continue
+        if not inside:
+            continue
+        if s.startswith("Sources:") or s.startswith("Filters:"):
+            break
+        if "*" in s:
+            desc = s.split("[", 1)[0].lstrip("* ").strip()
+            return desc.split(".", 1)[1].strip() if "." in desc else desc
+    return ""
+
+
+def nearmic_control(command, value):
+    """Run one live switch against the daemon. Every control prints key=value
+    on its first line when the daemon took it."""
+    try:
+        r = subprocess.run([NEARMIC, command, value], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, repr(exc)
+    out = (r.stdout + r.stderr).strip().splitlines()
+    first = out[0] if out else ""
+    return r.returncode == 0 and first.startswith(command + "="), first
+
+
 def config_read():
     """The few config.toml keys worth showing, read with a line parser."""
     cfg = {}
@@ -200,7 +254,7 @@ def slow():
     return {
         "nearmic": nearmic_status(now), "config": config_read(),
         "units": units(), "unit": unit_detail(), "failed": failed_units(),
-        "sources": sources_list(),
+        "sources": sources_list(), "engines": engines_list(), "sink": default_sink(),
     }
 
 
@@ -288,71 +342,6 @@ def sampler():
         time.sleep(max(0.05, 1.0 - (time.time() - t0)))
 
 
-# --------------------------------------------------------------- mic A/B test
-# Records the same room twice - once through NearMic, once from the raw
-# configured microphone - so one person can hear the difference with their own
-# voice. One recording at a time; each side keeps only its latest take.
-TAKE_SECONDS = 5
-mictest = {"busy": False, "src": None, "takes": {}}  # takes[src] = dict
-MICTEST_LOCK = threading.Lock()
-
-
-def wav_levels(path):
-    """peak/rms dBFS and duration of a mono s16 wav, stdlib only."""
-    import array
-    import wave
-    with wave.open(path) as w:
-        n, ch = w.getnframes(), w.getnchannels()
-        a = array.array("h", w.readframes(n))
-    if ch == 2:
-        a = array.array("h", a[0::2])
-    if not a:
-        return {"peak": -120.0, "rms": -120.0, "dur": 0.0}
-    peak = max(1, max(abs(x) for x in a))
-    rms = max(1.0, math.sqrt(sum(x * x for x in a) / len(a)))
-    db = lambda v: round(20 * math.log10(v / 32768.0), 1)
-    return {"peak": db(peak), "rms": db(rms), "dur": round(len(a) / 48000.0, 2)}
-
-
-def mictest_record(src, node, path):
-    try:
-        # -k: if pw-record is slow to honour the INT (observed on hw device
-        # nodes), kill it hard 2 s later so the UI never sticks on recording.
-        subprocess.run(["timeout", "-k", "2", "-s", "INT", str(TAKE_SECONDS), "pw-record",
-                        "--target", node, "-P", "node.name=nearmic-dash-test",
-                        "--rate", "48000", "--channels", "1", "--format", "s16", path],
-                       capture_output=True, timeout=TAKE_SECONDS + 8)
-        info = wav_levels(path)
-        info.update({"ts": time.time(), "file": path, "error": "", "node": node})
-    except Exception as exc:
-        info = {"ts": time.time(), "file": path, "error": repr(exc), "node": node,
-                "peak": -120.0, "rms": -120.0, "dur": 0.0}
-    with MICTEST_LOCK:
-        mictest["takes"][src] = info
-        mictest["busy"] = False
-        mictest["src"] = None
-
-
-def mictest_start(src):
-    if src not in ("nearmic", "raw"):
-        return 400, {"error": "src must be nearmic or raw"}
-    with MICTEST_LOCK:
-        if mictest["busy"]:
-            return 409, {"error": "a recording is already running"}
-        if src == "nearmic":
-            node = "nearmic"
-        else:
-            kv = status_kv()
-            node = kv.get("source", "").strip() if kv else ""
-            if not node:
-                return 400, {"error": "no configured raw microphone (set source in the NearMic config)"}
-        mictest["busy"] = True
-        mictest["src"] = src
-    path = "/tmp/nearmic-mictest-%s.wav" % src
-    threading.Thread(target=mictest_record, args=(src, node, path), daemon=True).start()
-    return 200, {"recording": src, "seconds": TAKE_SECONDS, "node": node}
-
-
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -386,11 +375,6 @@ class Handler(BaseHTTPRequestHandler):
                     self.send(200, "text/html; charset=utf-8", f.read())
             except OSError:
                 self.send(500, "text/plain", b"index.html missing")
-        elif path == "/mictest/start":
-            last_client = time.time()
-            src = (self.path.split("?", 1)[1].split("=", 1)[-1] if "?" in self.path else "")
-            code, body = mictest_start(src)
-            self.send(code, "application/json", json.dumps(body).encode())
         elif path == "/source/set":
             last_client = time.time()
             qs = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
@@ -398,31 +382,25 @@ class Handler(BaseHTTPRequestHandler):
             if not name:
                 self.send(400, "application/json", b'{"ok": false, "output": "name required"}')
                 return
-            try:
-                r = subprocess.run([NEARMIC, "source", name], capture_output=True, text=True, timeout=10)
-                out = (r.stdout + r.stderr).strip().splitlines()
-                body = json.dumps({"ok": r.returncode == 0, "output": out[0] if out else ""}).encode()
-                self.send(200 if r.returncode == 0 else 500, "application/json", body)
-            except (OSError, subprocess.SubprocessError) as exc:
-                self.send(500, "application/json", json.dumps({"ok": False, "output": repr(exc)}).encode())
-        elif path == "/mictest/status":
+            ok, output = nearmic_control("source", name)
+            self.send(200 if ok else 500, "application/json",
+                      json.dumps({"ok": ok, "output": output}).encode())
+        elif path in CONTROL:
+            # Live-test switches. Each returns what the daemon answered.
             last_client = time.time()
-            with MICTEST_LOCK:
-                body = json.dumps(mictest).encode()
-            self.send(200, "application/json", body)
-        elif path.startswith("/mictest/play/"):
-            src = path.rsplit("/", 1)[-1]
-            with MICTEST_LOCK:
-                take = mictest["takes"].get(src)
-            if not take or take.get("error"):
-                self.send(404, "text/plain", b"no take")
+            command, key, allowed = CONTROL[path]
+            qs = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+            value = (qs.get(key) or [""])[0]
+            if not value or len(value) > 128 or (allowed is not None and value not in allowed):
+                self.send(400, "application/json", json.dumps(
+                    {"ok": False, "output": "%s must be %s" % (key, " or ".join(allowed or ["an engine name"]))}).encode())
                 return
-            try:
-                with open(take["file"], "rb") as f:
-                    body = f.read()
-                self.send(200, "audio/wav", body)
-            except OSError:
-                self.send(404, "text/plain", b"take vanished")
+            if allowed is None and not all(c.isalnum() or c in ".-" for c in value):
+                self.send(400, "application/json", b'{"ok": false, "output": "unknown engine name"}')
+                return
+            ok, output = nearmic_control(command, "on" if (command == "listen" and value == "1")
+                                         else "off" if command == "listen" else value)
+            self.send(200, "application/json", json.dumps({"ok": ok, "output": output}).encode())
         else:
             self.send(404, "text/plain", b"not found")
 

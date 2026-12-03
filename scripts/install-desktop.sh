@@ -117,15 +117,16 @@ fi
 
 # --- user manager ----------------------------------------------------------
 systemctl --user daemon-reload
-systemctl --user enable --now "${UNITS[@]}"
+systemctl --user enable "${UNITS[@]}"
+# restart also starts inactive units and loads upgraded code in active units.
+systemctl --user restart "${UNITS[@]}"
 
 cat <<EOF
 
 Installed. Next:
-  1. Point NearMic at the real microphone in $CONFIG_DST (source = "...")
-     discover the node.name with:
-       wpctl status; wpctl inspect @DEFAULT-SOURCE@ | grep node.name
-       nearmic doctor
+  1. NearMic follows the system default microphone out of the box. To pin a
+     specific one instead, set source = "node.name" in $CONFIG_DST (discover
+     names with: wpctl status; nearmic doctor) or use the console's override.
   2. Check it:      systemctl --user status nearmic nearmic-dash
                     nearmic status
   3. Console:       http://127.0.0.1:8080/

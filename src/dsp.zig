@@ -133,6 +133,21 @@ pub const Biquad = struct {
         };
     }
 
+    pub fn bandpass(fs: f32, freq: f32, q: f32) Biquad {
+        const w0 = 2 * std.math.pi * freq / fs;
+        const cosw = @cos(w0);
+        const sinw = @sin(w0);
+        const alpha = sinw / (2 * q);
+        const a0 = 1 + alpha;
+        return .{
+            .b0 = alpha / a0,
+            .b1 = 0,
+            .b2 = -alpha / a0,
+            .a1 = (-2 * cosw) / a0,
+            .a2 = (1 - alpha) / a0,
+        };
+    }
+
     pub fn lowShelf(fs: f32, freq: f32, gain_db: f32) Biquad {
         const a = std.math.pow(f32, 10, gain_db / 40);
         const w0 = 2 * std.math.pi * freq / fs;

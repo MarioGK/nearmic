@@ -1,4 +1,5 @@
 test {
+    _ = @import("app.zig");
     _ = @import("dsp.zig");
     _ = @import("wav.zig");
     _ = @import("toml.zig");

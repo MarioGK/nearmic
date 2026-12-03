@@ -82,26 +82,43 @@ canvas { width: 100%; flex: 1; min-height: 24px; display: block; }
 .chip { font: 11px var(--mono); padding: 2px 7px; border-radius: 4px; background: var(--panel-2); border-left: 3px solid var(--faint); white-space: nowrap; }
 .chip.ok { border-color: var(--ok); } .chip.bad { border-color: var(--bad); color: var(--bad); } .chip.warn { border-color: var(--warn); }
 
-/* microphone A/B test */
-.mt-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+/* buttons and the live test */
 button.mt {
   font: 600 12px var(--sans); color: var(--fg); background: var(--panel-2);
   border: 1px solid var(--line); border-radius: 6px; padding: 7px 12px; cursor: pointer;
 }
 button.mt:hover { border-color: var(--accent); }
 button.mt:disabled { opacity: .45; cursor: wait; }
-button.mt.rec { color: var(--accent); border-color: var(--accent); animation: mtblink 1s infinite; }
-@keyframes mtblink { 50% { opacity: .55; } }
-.mt-two { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; min-height: 0; }
 .src-pick { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.src-pick label.ovr {
+  display: flex; gap: 6px; align-items: center; font: 600 12px var(--sans);
+  color: var(--fg); cursor: pointer; user-select: none;
+}
+.src-pick input[type="checkbox"] { accent-color: var(--accent); width: 14px; height: 14px; cursor: pointer; }
 .src-pick select {
   flex: 1; min-width: 160px; font: 12px var(--sans); color: var(--fg);
   background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px;
 }
-.mt-side { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.mt-side b { font-size: 12px; color: var(--dim); font-weight: 600; }
-.mt-side audio { width: 100%; height: 34px; }
-.mt-none { color: var(--faint); font: 11px var(--mono); padding: 8px 0; }
+.src-pick select:disabled { opacity: .45; cursor: not-allowed; }
+h2 em.ok { color: var(--ok); } h2 em.bad { color: var(--bad); }
+.live { display: grid; grid-template-columns: 1fr 1fr; gap: 0 20px; min-height: 0; flex: 1; }
+.live > div { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.ctl-row { display: flex; gap: 8px; }
+button.sw {
+  flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left;
+  font: 600 11px var(--sans); letter-spacing: .06em; text-transform: uppercase; color: var(--dim);
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; cursor: pointer;
+}
+button.sw b { font: 700 20px/1.1 var(--sans); letter-spacing: 0; text-transform: none; color: var(--dim); }
+button.sw.on { border-color: var(--ok); } button.sw.on b { color: var(--ok); }
+button.sw:disabled { opacity: .45; cursor: not-allowed; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; align-self: flex-start; }
+.seg button {
+  font: 600 12px var(--sans); color: var(--dim); background: var(--panel-2); border: 0;
+  border-right: 1px solid var(--line); padding: 7px 12px; cursor: pointer;
+}
+.seg button:last-child { border-right: 0; }
+.seg button.on { color: var(--bg); background: var(--accent); }
 #stale { display: none; color: var(--bad); font-weight: 600; }
 body.stale #stale { display: inline; }
 body.stale main { opacity: .55; }
@@ -113,7 +130,7 @@ body.stale main { opacity: .55; }
 @media (max-width: 620px) {
   main { grid-template-columns: minmax(0, 1fr); }
   section.wide { grid-column: auto; }
-  .two { grid-template-columns: 1fr; }
+  .two, .live { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
@@ -128,6 +145,36 @@ body.stale main { opacity: .55; }
 </header>
 
 <main>
+  <section class="wide">
+    <h2>Live test <em id="lv-msg">switch while you talk: raw and processed keep the same delay</em></h2>
+    <div class="live">
+      <div>
+        <div class="ctl-row">
+          <button class="sw on" id="sw-enh" disabled title="Always-on ultra-low-latency neural voice & studio broadcast chain (DF3-LL + EQ + De-Esser + Broadcast Rider + Vocal Compressor + Gate + Smooth Limiter)"><i>Studio Enhancers</i><b>on</b></button>
+          <button class="sw" id="sw-mon" title="Play the processed voice to the default output device"><i>Hear it live</i><b>off</b></button>
+        </div>
+        <div class="seg" id="seg-mode">
+          <button data-mode="suppress">Processed</button>
+          <button data-mode="bypass">Raw</button>
+          <button data-mode="mute">Mute</button>
+        </div>
+        <div class="dim" id="live-note"></div>
+      </div>
+      <div>
+        <div class="row"><div class="big"><span id="lat-ms">–</span><small>ms</small></div><span class="pill" id="lat-pill">–</span></div>
+        <dl class="kv" style="font-size:11px">
+          <dt>engine</dt><dd id="lat-engine">–</dd>
+          <dt>NearMic buffers</dt><dd id="lat-buffer">–</dd>
+          <dt>PipeWire cycle</dt><dd id="lat-cycle">–</dd>
+          <dt>microphone → NearMic</dt><dd id="lat-dev-in">–</dd>
+          <dt id="lat-out-label">NearMic → apps</dt><dd id="lat-dev-out">–</dd>
+          <dt id="lat-total-label">total to apps</dt><dd id="lat-total">–</dd>
+          <dt>underruns</dt><dd id="lat-under">–</dd>
+        </dl>
+      </div>
+    </div>
+  </section>
+
   <section>
     <h2>NearMic CPU <em id="nm-threads">–</em></h2>
     <div class="row"><div class="big"><span id="nm-cpu-big">0</span><small>%</small></div>
@@ -169,31 +216,6 @@ body.stale main { opacity: .55; }
   </section>
 
   <section class="wide">
-    <h2>Microphone A/B test <em id="mt-state">record both, then play them back</em></h2>
-    <div class="mt-btns">
-      <button class="mt" id="mt-btn-nm">● Record 5 s — with NearMic</button>
-      <button class="mt" id="mt-btn-raw">● Record 5 s — raw microphone</button>
-    </div>
-    <div class="mt-two">
-      <div class="mt-side"><b>with NearMic</b><div class="mt-none" id="mt-none-nm">no take yet</div>
-        <audio id="mt-a-nm" controls preload="none" hidden></audio>
-        <dl class="kv" style="font-size:11px" id="mt-kv-nm" hidden>
-          <dt>peak</dt><dd id="mt-peak-nm">–</dd><dt>rms</dt><dd id="mt-rms-nm">–</dd><dt>length</dt><dd id="mt-dur-nm">–</dd>
-        </dl>
-        <div class="bad-t" id="mt-warn-nm" hidden></div>
-      </div>
-      <div class="mt-side"><b>raw microphone <em class="dim" id="mt-node-raw"></em></b><div class="mt-none" id="mt-none-raw">no take yet</div>
-        <audio id="mt-a-raw" controls preload="none" hidden></audio>
-        <dl class="kv" style="font-size:11px" id="mt-kv-raw" hidden>
-          <dt>peak</dt><dd id="mt-peak-raw">–</dd><dt>rms</dt><dd id="mt-rms-raw">–</dd><dt>length</dt><dd id="mt-dur-raw">–</dd>
-        </dl>
-        <div class="bad-t" id="mt-warn-raw" hidden></div>
-      </div>
-    </div>
-    <div class="dim" id="mt-hint">Say the same sentence twice, the same way. A silent take means nobody spoke or the mic is muted — watch the raw level above while you talk.</div>
-  </section>
-
-  <section class="wide">
     <h2>Services <em id="sv-failed">–</em></h2>
     <div class="chips" id="units"></div>
     <dl class="kv" style="font-size:11px">
@@ -212,6 +234,7 @@ body.stale main { opacity: .55; }
         <dt>engine</dt><dd id="cf-engine">–</dd>
         <dt>mode</dt><dd id="cf-mode">–</dd>
         <dt>listen</dt><dd id="cf-listen">–</dd>
+        <dt>latency</dt><dd id="cf-latency">–</dd>
       </dl>
       <dl class="kv">
         <dt>gain</dt><dd id="cf-gain">–</dd>
@@ -221,6 +244,9 @@ body.stale main { opacity: .55; }
       </dl>
     </div>
     <div class="src-pick">
+      <label class="ovr" title="unchecked: NearMic follows the system default microphone">
+        <input type="checkbox" id="src-override"> override
+      </label>
       <select id="src-select" title="which real microphone NearMic captures"></select>
       <button class="mt" id="src-apply">Switch microphone</button>
       <span class="dim" id="src-msg"></span>
@@ -259,6 +285,7 @@ function spark(id, series, opt = {}) {
   });
 }
 
+let sourceListKey;
 function render(d) {
   if (!d.ts) return;
   const nm = d.nearmic || {}, cfg = d.config || {},
@@ -283,9 +310,36 @@ function render(d) {
   set("nm-under", nm.underruns ?? "–", +nm.underruns > 0 ? "warn-t" : "ok-t");
   set("nm-fill", nm.out_fill ? nm.out_fill + " frames" : "–");
   set("nm-rate", nm.played_total_rate > 0 ? (nm.played_total_rate / 1000).toFixed(1) + " kHz" : "idle (no app recording)", nm.played_total_rate > 0 ? "ok-t" : "dim");
-  set("nm-quantum", (nm.graph_max_request || "–") + " frames");
+  // the cycle applications are served now; graph_max_request is the largest ever seen
+  set("nm-quantum", (nm.cycle || nm.graph_max_request || "–") + " frames");
+  // live test: controls follow the daemon unless a click is still pending
+  const monitor = nm.listen === "on";
+  const enhOn = nm.mode === "suppress";
+  if (Date.now() >= liveHold) {
+    sw("sw-enh", enhOn, enhOn ? "on" : nm.mode || "off");
+    sw("sw-mon", monitor, monitor ? (nm.listening === "1" ? "on" : "starting") : "off");
+    seg("seg-mode", "mode", nm.mode || "suppress");
+  }
+  set("live-note", d.sink ? "The monitor plays to: " + d.sink : "", "dim");
+  // latency: NearMic's share is the big number, PipeWire's path to the devices is listed apart
+  const dev = v => (v === undefined || v === "" || +v < 0) ? null : +v / 48;
+  const ms = v => v === null ? "–" : v.toFixed(1) + " ms";
+  set("lat-ms", nm.latency_ms ? (+nm.latency_ms).toFixed(1) : "–");
+  pill("lat-pill", !nmUp ? "bad" : (+nm.latency_ms < 20.0 ? "ok" : "warn"), !nmUp ? "no signal" : "ultra-low");
+  set("lat-engine", ms(nm.engine_ms ? +nm.engine_ms : null));
+  set("lat-buffer", ms(nm.buffer_ms ? +nm.buffer_ms : null));
+  set("lat-cycle", ms(nm.cycle_ms ? +nm.cycle_ms : null));
+  const devIn = dev(nm.pw_in_delay), devOut = dev(monitor ? nm.pw_listen_delay : nm.pw_out_delay);
+  set("lat-dev-in", ms(devIn)); set("lat-dev-out", ms(devOut));
+  set("lat-out-label", monitor ? "NearMic → headphones" : "NearMic → apps");
+  const total = monitor ? "total to your ears" : "total to apps";
+  set("lat-total-label", total);
+  set("lat-total", nm.latency_ms && devIn !== null && devOut !== null ? (+nm.latency_ms + devIn + devOut).toFixed(1) + " ms" : "–");
+  set("lat-under", nm.underruns ?? "–", +nm.underruns > 0 ? "warn-t" : "ok-t");
   // audio path
   const src = nm.source || cfg.source || "";
+  // source_mode comes from the daemon; fall back to the config when it is down
+  const pinned = nm.source_mode ? nm.source_mode === "pinned" : !!cfg.source;
   set("n-src", src ? tail(src) : "default source");
   $("a-src").className = "arrow " + (streaming ? "on" : "off");
   $("a-mic").className = "arrow " + (nm.played_total_rate > 0 ? "on" : "off");
@@ -302,19 +356,26 @@ function render(d) {
   // config
   set("cf-profile", cfg.profile || "–"); set("cf-engine", cfg.engine || "–");
   set("cf-mode", cfg.mode || "–"); set("cf-listen", cfg.listen || "–");
+  set("cf-latency", nm.latency || cfg.latency || "–");
   set("cf-gain", cfg.gain_db !== "" && cfg.gain_db !== undefined ? cfg.gain_db + " dB" : "–");
-  set("cf-source", src || "(default)", src ? "" : "dim");
+  set("cf-source", pinned ? (src || "–") : (src ? src + " · follows default" : "(default)"),
+      pinned ? "" : "dim");
   set("cf-threads", cfg.threads === "" || cfg.threads === undefined ? "profile default" : cfg.threads);
-  set("cf-budget", cfg.cpu_budget === "" || cfg.cpu_budget === undefined ? "profile default" : cfg.cpu_budget);
-  // microphone picker: options from wpctl, selection follows the live source
+  set("cf-budget", cfg.cpu_budget === "" || cfg.cpu_budget === undefined
+      ? nm.cpu_budget ? nm.cpu_budget + " (profile default)" : "profile default" : cfg.cpu_budget);
+  // microphone picker: options from wpctl, selection follows the live source;
+  // the picker is locked to the captured default unless override is checked
   const sel = $("src-select");
   const sources = d.sources || [];
   const cur = nm.source || "";
-  if (sources.length && sel.options.length !== sources.length + 1) {
-    sel.innerHTML = '<option value="">…</option>' + sources.map(s =>
-      `<option value="${s.name}">${s.desc}${s.default ? "  · system default" : ""}</option>`).join("");
+  const key = JSON.stringify(sources);
+  if (sourceListKey !== key) {
+    const options = sources.map(s => new Option(s.desc + (s.default ? "  · system default" : ""), s.name));
+    sel.replaceChildren(new Option("system default", ""), ...options);
+    sourceListKey = key;
   }
-  for (const o of sel.options) o.selected = o.value === cur;
+  if (Date.now() >= srcHold) sel.value = sources.some(s => s.name === cur) ? cur : "";
+  syncOverride(pinned);
   // header pills
   pill("p-svc", nmUp ? "ok" : "bad", nmUp ? "nearmic.service active" : "nearmic.service " + (u.nearmic || ud.ActiveState || "unknown"));
   pill("p-mic", !nmUp ? "bad" : streaming ? "ok" : "warn", !nmUp ? "NearMic stopped" : streaming ? "microphone live" : "idle");
@@ -353,74 +414,109 @@ async function tickLevels() {
 }
 tick(); setInterval(tick, 1000); setInterval(tickLevels, 150);
 
-// ------------------------------------------------------- mic A/B test
-let mtBusy = false, mtTs = {nearmic: 0, raw: 0};
-function mtShow(src, take) {
-  const key = src === "raw" ? "raw" : "nm";   // element ids use -nm / -raw
-  if (!take || take.error) {
-    set("mt-none-" + key, take && take.error ? take.error : "no take yet");
-    return;
+// ------------------------------------------------------- live test
+// Every switch is one command to the daemon and lands within one audio
+// block. The controls follow what the daemon reports; after a click they
+// hold for a moment so a stale /api sample cannot flip them back before the
+// daemon has confirmed.
+let feBack = "", liveHold = 0, monitorWarned = false;
+const CTL = {
+  engine: name => `/engine/set?name=${encodeURIComponent(name)}`,
+  mode: name => `/mode/set?name=${encodeURIComponent(name)}`,
+  listen: on => `/listen/set?on=${on ? 1 : 0}`,
+  latency: mode => `/latency/set?mode=${encodeURIComponent(mode)}`,
+};
+const sw = (id, on, text) => { const b = $(id); b.classList.toggle("on", on); b.querySelector("b").textContent = text; };
+const seg = (id, key, value) => { for (const b of $(id).querySelectorAll("button")) b.classList.toggle("on", b.dataset[key] === value); };
+async function control(url, done) {
+  try {
+    const r = await fetch(url, {cache: "no-store"}); const d = await r.json();
+    const first = (d.output || "").split("\n")[0];
+    set("lv-msg", d.ok ? done + (first && first !== done ? " · " + first : "") : (first || "refused"), d.ok ? "ok" : "bad");
+    return d.ok;
+  } catch (e) { set("lv-msg", "failed: " + e, "bad"); return false; }
+}
+$("sw-mon").onclick = async () => {
+  const on = !$("sw-mon").classList.contains("on");
+  if (on && !monitorWarned) {
+    monitorWarned = confirm("Hear yourself live through the default output device.\n\nUse headphones: speakers would feed the microphone.");
+    if (!monitorWarned) return;
   }
-  if (take.ts === mtTs[src]) return;
-  mtTs[src] = take.ts;
-  $("mt-none-" + key).hidden = true;
-  const a = $("mt-a-" + key); a.hidden = false; a.src = `/mictest/play/${src}?t=${take.ts}`;
-  const kv = $("mt-kv-" + key); kv.hidden = false;
-  set("mt-peak-" + key, take.peak.toFixed(1) + " dBFS");
-  set("mt-rms-" + key, take.rms.toFixed(1) + " dBFS");
-  set("mt-dur-" + key, take.dur.toFixed(1) + " s");
-  const warn = $("mt-warn-" + key);
-  if (take.peak < -60) {
-    warn.hidden = false;
-    warn.textContent = "this take is silence — nobody spoke, or the mic is muted (watch the raw level above)";
-  } else warn.hidden = true;
-  if (take.node && key === "raw") set("mt-node-raw", "· " + tail(take.node));
-}
-async function mtPoll() {
-  try {
-    const r = await fetch("/mictest/status", {cache: "no-store"}); const d = await r.json();
-    mtShow("nearmic", (d.takes || {}).nearmic);
-    mtShow("raw", (d.takes || {}).raw);
-    const btn = document.querySelectorAll("button.mt");
-    if (d.busy !== mtBusy) {
-      mtBusy = d.busy;
-      btn.forEach(b => b.disabled = mtBusy);
-      set("mt-state", mtBusy ? "recording " + (d.src === "raw" ? "raw" : "with NearMic") + " — speak now…" : "done — press play on both");
-      $("mt-btn-nm").classList.toggle("rec", mtBusy && d.src === "nearmic");
-      $("mt-btn-raw").classList.toggle("rec", mtBusy && d.src === "raw");
-    }
-  } catch (e) {}
-}
-async function mtStart(src) {
-  if (mtBusy) return;
-  try {
-    const r = await fetch(`/mictest/start?src=${src}`);
-    const d = await r.json();
-    if (!r.ok) { set("mt-state", d.error || "failed"); return; }
-    set("mt-state", "recording " + (src === "nm" ? "with NearMic" : "raw") + " — speak now…");
-  } catch (e) { set("mt-state", "failed: " + e); }
-}
-$("mt-btn-nm").onclick = () => mtStart("nearmic");
-$("mt-btn-raw").onclick = () => mtStart("raw");
-setInterval(mtPoll, 500);
+  liveHold = Date.now() + 8000; sw("sw-mon", on, on ? "on" : "off");
+  if (!await control(CTL.listen(on), on ? "live monitor on" : "live monitor off")) liveHold = 0;
+};
+for (const b of document.querySelectorAll("#seg-mode button")) b.onclick = () => {
+  liveHold = Date.now() + 8000; seg("seg-mode", "mode", b.dataset.mode);
+  control(CTL.mode(b.dataset.mode), b.dataset.mode).then(ok => { if (!ok) liveHold = 0; });
+};
 
 // ------------------------------------------------------- microphone picker
-const srcApplyFn = async () => {
-  const sel = $("src-select"), name = sel.value, msg = $("src-msg");
-  if (!name) { set("src-msg", "pick a microphone first"); return; }
+// Unchecked override: NearMic follows the system default microphone and the
+// picker is locked onto whatever it captures. Checked: the picker pins one
+// input. `srcHold` keeps a just-clicked checkbox safe from the 1-4 s-stale
+// /api sample until the daemon confirms the new mode.
+let srcHold = 0, srcMsgUntil = 0;
+function syncOverride(pinned) {
+  const cb = $("src-override"), sel = $("src-select");
+  if (Date.now() >= srcHold) cb.checked = pinned;
+  sel.disabled = !cb.checked;
+  if (!cb.checked && Date.now() >= srcMsgUntil) set("src-msg", "following the system default", "dim");
+}
+const applySource = async name => {
+  if (!name) { set("src-msg", "pick a microphone first", "bad-t"); return false; }
   $("src-apply").disabled = true;
   set("src-msg", "switching…");
+  srcHold = srcMsgUntil = Date.now() + 8000;
+  let ok = false;
   try {
     const r = await fetch(`/source/set?name=${encodeURIComponent(name)}`);
     const d = await r.json();
-    set("src-msg", d.ok ? "switched — " + (d.output || name) : (d.output || "failed"), d.ok ? "ok-t" : "bad-t");
-  } catch (e) { set("src-msg", "failed: " + e, "bad-t"); }
+    ok = d.ok;
+    set("src-msg",
+        !ok ? (d.output || "failed")
+        : name === "default" ? "following the system default"
+        : "switched — " + (d.output || name),
+        ok ? "ok-t" : "bad-t");
+  } catch (e) {
+    set("src-msg", "failed: " + e, "bad-t");
+  }
   $("src-apply").disabled = false;
-  setTimeout(() => set("src-msg", "", "dim"), 4000);
+  if (ok && name === "default") {
+    $("src-override").checked = false;
+    $("src-select").disabled = true;
+  }
+  if (!ok) srcHold = 0;
+  setTimeout(() => { if (Date.now() >= srcHold) set("src-msg", "", "dim"); }, 4000);
+  return ok;
 };
-$("src-apply").onclick = srcApplyFn;
+$("src-apply").onclick = () => {
+  if (!$("src-override").checked) {
+    set("src-msg", "enable override first", "bad-t");
+    setTimeout(() => { if (Date.now() >= srcHold) set("src-msg", "following the system default", "dim"); }, 4000);
+    return;
+  }
+  applySource($("src-select").value || "default");
+};
 // changing the dropdown switches the microphone immediately - no extra click
-$("src-select").onchange = srcApplyFn;
+$("src-select").onchange = () => { if ($("src-override").checked) applySource($("src-select").value || "default"); };
+// the checkbox is the override: checking pins the picked microphone,
+// unchecking goes back to following the system default
+$("src-override").onclick = async () => {
+  const cb = $("src-override"), sel = $("src-select");
+  if (cb.checked) {
+    if (!sel.value) {
+      cb.checked = false;
+      set("src-msg", "pick a microphone first", "bad-t");
+      setTimeout(() => set("src-msg", "following the system default", "dim"), 4000);
+      return;
+    }
+    sel.disabled = false;
+    await applySource(sel.value);
+  } else {
+    sel.disabled = true;
+    await applySource("default");
+  }
+};
 </script>
 </body>
 </html>

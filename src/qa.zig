@@ -55,16 +55,12 @@ pub fn run(allocator: std.mem.Allocator) !u8 {
             }
             continue;
         }
-        if (isCore(spec.name) and !finite) {
+        if (!finite) {
             failures += 1;
             try stdout.print("{s:<22} FAIL  non-finite audio\n", .{spec.name});
             continue;
         }
-        if (!finite) {
-            try stdout.print("{s:<22} pass  non-finite samples are not a gate for this engine\n", .{spec.name});
-        } else {
-            try stdout.print("{s:<22} pass  finite\n", .{spec.name});
-        }
+        try stdout.print("{s:<22} pass  finite\n", .{spec.name});
     }
     if (failures != 0) {
         try stdout.print("{d} failure(s)\n", .{failures});

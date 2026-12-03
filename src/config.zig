@@ -16,16 +16,34 @@ pub fn profileName(profile: Profile) []const u8 {
     };
 }
 
+/// Latency mode: how long audio may wait in PipeWire and in the output rings
+/// before and after the engine. The engine's own delay does not change.
+pub const Latency = enum { low, normal };
+
+pub fn parseLatency(text: []const u8) ?Latency {
+    if (std.mem.eql(u8, text, "low")) return .low;
+    if (std.mem.eql(u8, text, "normal")) return .normal;
+    return null;
+}
+
+pub fn latencyName(latency: Latency) []const u8 {
+    return switch (latency) {
+        .low => "low",
+        .normal => "normal",
+    };
+}
+
 pub const default_text =
     \\# NearMic reads this file from $HOME/.config/nearmic/config.toml.
-    \\# engine, mode, listen, gain_db, threads, and cpu_budget reload
+    \\# engine, mode, listen, gain_db, latency, threads, and cpu_budget reload
     \\# between audio blocks while nearmic run is up. The thread pool is rebuilt
     \\# then. A bad edit is ignored and the previous values stay in effect.
     \\# source is the PipeWire node.name of the real microphone. Empty means
-    \\# whichever source was the default when the daemon started. A new source
-    \\# is used the next time the daemon starts, so it does not race PipeWire.
+    \\# follow the system default microphone: the daemon re-checks the default
+    \\# while it runs. Pin a node.name (or `nearmic source NODE`) to override
+    \\# it; `nearmic source default` clears the override.
     \\# profile selects the machine budget. desktop is the normal desktop
-    \\# budget: 2 DSP threads and a 0.25 cpu_budget ceiling.
+    \\# budget: 2 DSP threads and a 0.60 cpu_budget ceiling.
     \\# An explicit threads or cpu_budget line overrides the profile.
     \\# threads applies between blocks; you do not need to restart for it.
     \\profile = "desktop"
@@ -38,11 +56,18 @@ pub const default_text =
     \\# true plays the processed voice to the default speakers. Headphones only.
     \\listen = false
     \\
+    \\# latency sets the PipeWire cycle and the jitter buffer around the engine.
+    \\# low: 256-sample cycle, 10.7 ms of buffer. normal: 512 samples, 16 ms.
+    \\# Both leave the engine's own delay alone; fastenhancer adds 26.7 ms and
+    \\# deepfilter 45.3 ms. If underruns climb under load in low, use normal.
+    \\latency = "low"
+    \\
     \\# Runtime engine. The default is deepfilter (DeepFilterNet3, full-band
-    \\# 48 kHz, linked by -Dbundle). rnnoise is the fallback; leveler, dsp,
-    \\# dsp-dereverb are the built-in Zig engines; speex-dereverb, dpdfnet2,
-    \\# dpdfnet8, localvqe-v1.2, localvqe-v1.3, mossformer2-48k, frcrn-16k and
-    \\# mossformer-gan-16k are selectable when linked or installed.
+    \\# 48 kHz, linked by -Dbundle). rnnoise is the fallback; fastenhancer
+    \\# (FastEnhancer-Medium, 48 kHz, embedded) has the shortest delay; leveler,
+    \\# dsp, dsp-dereverb are the built-in Zig engines; speex-dereverb,
+    \\# dpdfnet2, dpdfnet8, localvqe-v1.2, localvqe-v1.3, mossformer2-48k,
+    \\# frcrn-16k and mossformer-gan-16k are selectable when linked or installed.
     \\engine = "deepfilter"
     \\
     \\# Extra gain in dB after the engine. Leave this at 0 for deepfilter: the
@@ -54,9 +79,10 @@ pub const default_text =
     \\# to take the profile default: 2.
     \\# threads = 2
     \\
-    \\# cpu_budget is the fraction of the machine the worker may use. It is a
-    \\# ceiling, not a spin. The desktop default is 0.25.
-    \\# cpu_budget = 0.25
+    \\# cpu_budget is the worker's CPU ceiling as a fraction of one core. It is
+    \\# reported by nearmic status; no DSP stage scales with it yet. The
+    \\# desktop default is 0.60.
+    \\# cpu_budget = 0.60
     \\
 ;
 
@@ -66,9 +92,10 @@ pub const Config = struct {
     listen: bool,
     engine: []u8,
     gain_db: f32,
+    latency: Latency = .low,
     profile: Profile = .desktop,
     threads: u32 = 2,
-    cpu_budget: f32 = 0.25,
+    cpu_budget: f32 = 0.60,
     threads_explicit: bool = false,
     budget_explicit: bool = false,
     allocator: std.mem.Allocator,
@@ -88,7 +115,7 @@ pub const Config = struct {
     pub fn effectiveBudget(self: Config) f32 {
         if (self.budget_explicit) return self.cpu_budget;
         return switch (self.profile) {
-            .desktop => 0.25,
+            .desktop => 0.60,
         };
     }
 
@@ -99,6 +126,7 @@ pub const Config = struct {
             .listen = self.listen,
             .engine = try self.allocator.dupe(u8, self.engine),
             .gain_db = self.gain_db,
+            .latency = self.latency,
             .profile = self.profile,
             .threads = self.threads,
             .cpu_budget = self.cpu_budget,
@@ -121,9 +149,10 @@ pub fn defaults(allocator: std.mem.Allocator) !Config {
         .listen = false,
         .engine = try allocator.dupe(u8, "deepfilter"),
         .gain_db = 0,
+        .latency = .low,
         .profile = .desktop,
         .threads = 2,
-        .cpu_budget = 0.25,
+        .cpu_budget = 0.60,
         .threads_explicit = false,
         .budget_explicit = false,
         .allocator = allocator,
@@ -205,6 +234,12 @@ fn overlay(allocator: std.mem.Allocator, doc: *toml.Document, next: *Config) !?[
             next.gain_db = g;
         },
         else => return try typeMsg(allocator, "gain_db"),
+    };
+    if (doc.get("latency")) |value| switch (value) {
+        .string => |s| next.latency = parseLatency(s) orelse {
+            return try allocator.dupe(u8, "config.toml: latency must be low or normal");
+        },
+        else => return try typeMsg(allocator, "latency"),
     };
     if (doc.get("profile")) |value| switch (value) {
         .string => |s| next.profile = parseProfile(s) orelse {
@@ -313,10 +348,31 @@ test "default text loads the shipped engine" {
             try std.testing.expectApproxEqAbs(@as(f32, 0), cfg.gain_db, 0.0001);
             try std.testing.expectEqualStrings("", cfg.source);
             try std.testing.expectEqual(Profile.desktop, cfg.profile);
+            try std.testing.expectEqual(Latency.low, cfg.latency);
             try std.testing.expectEqual(@as(u32, 2), cfg.effectiveThreads());
-            try std.testing.expectApproxEqAbs(@as(f32, 0.25), cfg.effectiveBudget(), 0.0001);
+            try std.testing.expectApproxEqAbs(@as(f32, 0.60), cfg.effectiveBudget(), 0.0001);
         },
     }
+}
+
+test "latency must be low or normal" {
+    var loaded = try load(std.testing.allocator, "latency = \"fast\"\n");
+    switch (loaded) {
+        .ok => |*cfg| {
+            cfg.deinit();
+            return error.ShouldFail;
+        },
+        .err => |msg| {
+            defer std.testing.allocator.free(msg);
+            try std.testing.expect(std.mem.indexOf(u8, msg, "latency must be low or normal") != null);
+        },
+    }
+    var ok = try load(std.testing.allocator, "latency = \"normal\"\n");
+    defer switch (ok) {
+        .ok => |*cfg| cfg.deinit(),
+        .err => |msg| std.testing.allocator.free(msg),
+    };
+    try std.testing.expectEqual(Latency.normal, ok.ok.latency);
 }
 
 test "the retired rock-pi-plus profile is rejected" {

@@ -13,8 +13,10 @@ Fixture reference: speech in -2889 cB, pause in -4213 cB, raw impulse tail 333 p
 | leveler | no | 8 | -1942 | -3186 | 348 | 0 | 0 |
 | dsp | no | 10 | -1927 | -3601 | 138 | 256 | 0 |
 | dsp-dereverb | yes | 12 | -2036 | -4109 | 86 | 256 | 0 |
-| rnnoise | no | 8 | -2107 | -2772 | 19 | 1216 | 0 |
-| deepfilter | no | 5 | -1230 | -2841 | 1366 | 2176 | 0 |
+| rnnoise | no | 8 | -2889 | -3635 | 12 | 1216 | 0 |
+| deepfilter | no | 5 | -1758 | -3396 | 1452 | 2176 | 0 |
+| reuse | no | 4 | -8532 | -8569 | 380 | 2206 | 0 |
+| fastenhancer | no | 6 | -1760 | -3195 | 732 | 1280 | 0 |
 
 winner: dsp-dereverb (informational; catalog order breaks ties)
-total points: 43
+total points: 53

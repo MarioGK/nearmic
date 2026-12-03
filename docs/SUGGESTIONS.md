@@ -282,13 +282,13 @@ Proposal — `nearmic calibrate [seconds]`:
 2. Offline in the binary: measure the noise floor and speech-band spectrum
    (the in-tree FFT in `src/dsp.zig` is enough), fit the EQ string and gate
    thresholds — the formats exist: `Post.setEq` parses the documented
-   `kind:freq[:q]:gain` grammar (`src/voice.zig:71`-73) and the shipped
-   `default_eq = "hp:80,ls:230:4,pk:1300:0.9:-3,hs:6500:3"`
-   (`src/voice.zig:84`) is explicitly fitted to the Comica VM40 this chain
-   was tuned on (rationale in the comment block, `src/voice.zig:74`-82) —
+   `kind:freq[:q]:gain` grammar (`src/voice.zig:74`-75) and the shipped
+   `default_eq = "hp:80,ls:230:4,pk:1300:0.9:-3,pk:3500:1.1:3,hs:6500:3"`
+   (`src/voice.zig:89`) is explicitly fitted to the Comica VM40 this chain
+   was tuned on (rationale in the comment block, `src/voice.zig:77`-88) —
    a G522 headset user is wearing the wrong curve today; gate
    depth/hold/release and leveler trim/lift/target are plain fields
-   (`src/voice.zig:61`-66).
+   (`src/voice.zig:55`-68).
 3. Write the result into `config.toml` via the existing patcher
    (`config.patchFile`, the same one `liveOrSave` uses) and print a
    before/after comparison.

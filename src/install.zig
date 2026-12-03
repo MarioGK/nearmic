@@ -64,36 +64,6 @@ fn writeFreshMode(path: []const u8, data: []const u8, mode: std.fs.File.Mode) !v
     try file.chmod(mode);
 }
 
-/// node.name of the current default source, so a fresh config can pin the
-/// real microphone instead of racing PipeWire on the next start. Returns null
-/// when wpctl is missing, fails, or the default is NearMic itself.
-fn defaultSourceNode(allocator: std.mem.Allocator) ?[]u8 {
-    const res = std.process.Child.run(.{
-        .allocator = allocator,
-        .argv = &.{ "wpctl", "inspect", "@DEFAULT-SOURCE@" },
-    }) catch return null;
-    defer allocator.free(res.stdout);
-    defer allocator.free(res.stderr);
-    const text = res.stdout;
-    const marker = "node.name = \"";
-    const at = std.mem.indexOf(u8, text, marker) orelse return null;
-    const rest = text[at + marker.len ..];
-    const end = std.mem.indexOfScalar(u8, rest, '"') orelse return null;
-    const name = rest[0..end];
-    if (name.len == 0 or std.mem.eql(u8, name, "nearmic")) return null;
-    return allocator.dupe(u8, name) catch null;
-}
-
-fn seedConfigText(allocator: std.mem.Allocator, template: []const u8) ![]u8 {
-    const node = defaultSourceNode(allocator);
-    defer if (node) |n| allocator.free(n);
-    if (node == null) return allocator.dupe(u8, template);
-    const rendered = std.fmt.allocPrint(allocator, "source = \"{s}\"", .{node.?}) catch
-        return allocator.dupe(u8, template);
-    defer allocator.free(rendered);
-    return std.mem.replaceOwned(u8, allocator, template, "source = \"\"", rendered);
-}
-
 pub fn installUser(allocator: std.mem.Allocator, opts: Options) !void {
     const dest = try binPath(allocator, opts.home);
     defer allocator.free(dest);
@@ -139,17 +109,17 @@ pub fn installUser(allocator: std.mem.Allocator, opts: Options) !void {
     if (std.fs.cwd().openFile(cfg, .{})) |file| {
         file.close();
     } else |err| switch (err) {
-        error.FileNotFound => {
-            const seeded = try seedConfigText(allocator, assets.config_template);
-            defer allocator.free(seeded);
-            try writeFresh(cfg, seeded);
-        },
+        // A fresh config follows the system default microphone (source = "").
+        // Across a reboot WirePlumber's saved default is NearMic itself; the
+        // daemon reads the previous real mic from default-nodes and retries.
+        error.FileNotFound => try writeFresh(cfg, assets.config_template),
         else => return err,
     }
 
     if (!opts.start_service) return;
     try systemctl(allocator, &.{ "systemctl", "--user", "daemon-reload" });
-    try systemctl(allocator, &.{ "systemctl", "--user", "enable", "--now", "nearmic.service", "nearmic-dash.service" });
+    try systemctl(allocator, &.{ "systemctl", "--user", "enable", "nearmic.service", "nearmic-dash.service" });
+    try systemctl(allocator, &.{ "systemctl", "--user", "restart", "nearmic.service", "nearmic-dash.service" });
 }
 
 fn systemctl(allocator: std.mem.Allocator, argv: []const []const u8) !void {
@@ -210,7 +180,9 @@ test "installer writes the full desktop stack and never reseeds config" {
     try std.testing.expect(std.mem.endsWith(u8, cfg, "/.config/nearmic/config.toml"));
     const cfg_body = try std.fs.cwd().readFileAlloc(std.testing.allocator, cfg, 16384);
     defer std.testing.allocator.free(cfg_body);
-    try std.testing.expect(std.mem.indexOf(u8, cfg_body, "engine = \"deepfilter\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, cfg_body, "engine = \"deepfilter-ll\"") != null);
+    // A fresh install follows the system default microphone, it does not pin one.
+    try std.testing.expect(std.mem.indexOf(u8, cfg_body, "source = \"\"") != null);
 
     try std.fs.cwd().writeFile(.{ .sub_path = cfg, .data = "engine = \"leveler\"\n# mine\n" });
     try writeFresh(dest, "STAY");

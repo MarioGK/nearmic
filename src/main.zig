@@ -21,6 +21,7 @@ fn usage() void {
         \\  nearmic engines
         \\  nearmic engine NAME
         \\  nearmic source NODE        switch the captured microphone live
+        \\  nearmic source default     stop overriding; follow the default mic
         \\  nearmic gain DB
         \\  nearmic qa
         \\  nearmic fetch [dpdfnet2|dpdfnet8]
@@ -32,6 +33,7 @@ fn usage() void {
         \\  nearmic status
         \\  nearmic mode suppress|bypass|mute
         \\  nearmic listen on|off
+        \\  nearmic latency low|normal  PipeWire cycle and jitter buffer, live
         \\  nearmic quit
         \\
         \\Config is $HOME/.config/nearmic/config.toml. The default engine is deepfilter.
@@ -188,7 +190,13 @@ pub fn main() !void {
         if (args.len != 3) return usage();
         const line = try std.fmt.allocPrint(allocator, "source {s}", .{args[2]});
         defer allocator.free(line);
-        const rendered = try config.quote(allocator, args[2]);
+        // "default" is the reserved clear word: the daemon switches to
+        // following the system default, and the offline path saves an empty
+        // source, not the literal word.
+        const rendered = if (std.mem.eql(u8, args[2], "default"))
+            try allocator.dupe(u8, "\"\"")
+        else
+            try config.quote(allocator, args[2]);
         defer allocator.free(rendered);
         try liveOrSave(allocator, line, "source", rendered);
         return;
@@ -276,20 +284,18 @@ pub fn main() !void {
         std.debug.print("{s}", .{reply});
         return;
     }
-    if (std.mem.eql(u8, args[1], "mode") or std.mem.eql(u8, args[1], "listen")) {
+    if (std.mem.eql(u8, args[1], "mode") or std.mem.eql(u8, args[1], "listen") or std.mem.eql(u8, args[1], "latency")) {
         if (args.len != 3) return usage();
         const line = try std.fmt.allocPrint(allocator, "{s} {s}", .{ args[1], args[2] });
         defer allocator.free(line);
-        const rendered = if (std.mem.eql(u8, args[1], "listen"))
-            if (std.mem.eql(u8, args[2], "on")) "true" else "false"
-        else
-            null;
-        if (std.mem.eql(u8, args[1], "mode")) {
+        if (std.mem.eql(u8, args[1], "listen")) {
+            const rendered = if (std.mem.eql(u8, args[2], "on")) "true" else "false";
+            try liveOrSave(allocator, line, "listen", rendered);
+        } else {
+            // mode and latency are quoted words in config.toml.
             const quoted = try config.quote(allocator, args[2]);
             defer allocator.free(quoted);
-            try liveOrSave(allocator, line, "mode", quoted);
-        } else {
-            try liveOrSave(allocator, line, "listen", rendered.?);
+            try liveOrSave(allocator, line, args[1], quoted);
         }
         return;
     }

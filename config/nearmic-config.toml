@@ -1,13 +1,16 @@
 # NearMic desktop configuration template.
 # scripts/install-desktop.sh seeds $HOME/.config/nearmic/config.toml from this
 # file and never overwrites an existing config; edit the installed file
-# directly. engine, mode, listen, gain_db, source, threads and cpu_budget
-# reload between audio blocks while `nearmic run` is up, so most changes need
-# no restart. A bad edit is ignored and the previous values stay in effect.
+# directly. engine, mode, listen, gain_db, latency, source, threads and
+# cpu_budget reload between audio blocks while `nearmic run` is up, so most
+# changes need no restart. A bad edit is ignored and the previous values stay
+# in effect.
 
 # source is the PipeWire node.name of the real microphone. Empty means
-# whichever source was default when the daemon started; setting it explicitly
-# avoids racing PipeWire on startup. Discover it with either:
+# follow the system default microphone: the daemon re-checks the default
+# while it runs, so plugging a headset or `wpctl set-default` is picked up
+# live. Pin a microphone here (or with `nearmic source NODE`) to override
+# it; `nearmic source default` clears the override. Discover names with:
 #   wpctl status                                   # Audio -> Sources
 #   wpctl inspect @DEFAULT-SOURCE@ | grep node.name
 #   nearmic doctor
@@ -23,15 +26,23 @@ mode = "suppress"
 # true plays the processed voice to the default speakers. Headphones only.
 listen = false
 
-# DeepFilterNet3 is the desktop default; rnnoise is the lighter fallback.
+# latency sets the PipeWire cycle and the jitter buffer around the engine.
+# low: 256-sample cycle, 10.7 ms of buffer. normal: 512 samples, 16 ms. Both
+# leave the engine's own delay alone (fastenhancer adds 26.7 ms, deepfilter
+# 45.3 ms). If underruns climb under load in low, use normal.
+latency = "low"
+
+# DeepFilterNet3 is the desktop default; rnnoise is the lighter fallback;
+# fastenhancer (FastEnhancer-Medium, embedded) has the shortest delay.
 # `nearmic qa` says which engines pass on this machine.
-engine = "deepfilter"
+engine = "deepfilter-ll"
 
 # Extra gain in dB after the engine. Leave 0 for deepfilter: the voice post
-# gain rider already levels speech on its own.
+# chain (rider target -22 dBFS, +9 dB trim, -1 dBFS limiter ceiling)
+# already ships a hot broadcast level. NEARMIC_TRIM_DB is the taste knob.
 gain_db = 0
 
 # Explicit lines override the profile. Desktop defaults: 2 DSP threads and a
-# 0.25 single-core budget. Leave these commented unless changing the budget.
+# 0.60 single-core budget. Leave these commented unless changing the budget.
 # threads = 2
-# cpu_budget = 0.25
+# cpu_budget = 0.60

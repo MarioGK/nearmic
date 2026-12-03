@@ -68,6 +68,10 @@ const Bundle = struct {
     fftw_a: ?[]const u8 = null,
     cpuinfo_o: ?[]const u8 = null,
     deepfilter_a: ?[]const u8 = null,
+    reuse_a: ?[]const u8 = null,
+    fastenhancer_a: ?[]const u8 = null,
+    fastenhancer_inc: ?[]const u8 = null,
+    fastenhancer_weights: ?[]const u8 = null,
 };
 
 fn fileExists(path: []const u8) bool {
@@ -111,13 +115,29 @@ fn findBundle(b: *std.Build) Bundle {
     const deepfilter_a = firstExisting(&.{
         b.pathFromRoot("third_party/deepfilter/libdf.a"),
     });
-    // Either neural backend is enough for a bundle.
-    if (rnnoise_a == null and dpdf_a == null and deepfilter_a == null) {
+    const reuse_a = firstExisting(&.{
+        b.pathFromRoot("third_party/reuse/libreuse.a"),
+    });
+    const fastenhancer_a = firstExisting(&.{
+        b.pathFromRoot("third_party/fastenhancer/libfe.a"),
+    });
+    const fastenhancer_inc = firstExisting(&.{
+        b.pathFromRoot("third_party/fastenhancer/include"),
+    });
+    const fastenhancer_weights = firstExisting(&.{
+        b.pathFromRoot("third_party/fastenhancer/fe.q8"),
+    });
+    // Any one neural backend is enough for a bundle.
+    if (rnnoise_a == null and dpdf_a == null and deepfilter_a == null and reuse_a == null and fastenhancer_a == null) {
         std.debug.print(
-            \\-Dbundle=true found neither RNNoise nor native DPDFNet.
+            \\-Dbundle=true found no staged engine (RNNoise, DeepFilterNet, DPDFNet, faster-enhancer.c).
             \\Looked in third_party/ and /tmp. Run scripts/bundle.sh first.
             \\
         , .{});
+        std.process.exit(1);
+    }
+    if (fastenhancer_a != null and (fastenhancer_inc == null or fastenhancer_weights == null)) {
+        std.debug.print("-Dbundle=true: libfe.a found without include/fe.h or fe.q8; run scripts/build-fastenhancer.sh\n", .{});
         std.process.exit(1);
     }
     if (rnnoise_a != null and rnnoise_inc == null) {
@@ -136,6 +156,10 @@ fn findBundle(b: *std.Build) Bundle {
         .fftw_a = fftw_a,
         .cpuinfo_o = if (dpdf_a != null) ensureCpuinfo(b) else null,
         .deepfilter_a = deepfilter_a,
+        .reuse_a = reuse_a,
+        .fastenhancer_a = fastenhancer_a,
+        .fastenhancer_inc = fastenhancer_inc,
+        .fastenhancer_weights = fastenhancer_weights,
     };
 }
 
@@ -203,7 +227,17 @@ fn linkRuntime(
     opts.addOption(bool, "with_rnnoise", bundle.rnnoise_a != null);
     opts.addOption(bool, "with_dpdfnet", bundle.dpdf_a != null);
     opts.addOption(bool, "with_deepfilter", bundle.deepfilter_a != null);
+    opts.addOption(bool, "with_reuse", bundle.reuse_a != null);
+    opts.addOption(bool, "with_fastenhancer", bundle.fastenhancer_a != null);
     step.root_module.addOptions("build_options", opts);
+    // The FastEnhancer weights travel inside the binary, like the DeepFilterNet3
+    // model inside libdf.a. Without a staged fe.q8 the module is an empty slice.
+    const fe_files = b.addWriteFiles();
+    const fe_root = if (bundle.fastenhancer_weights) |weights| blk: {
+        _ = fe_files.addCopyFile(.{ .cwd_relative = weights }, "fe.q8");
+        break :blk fe_files.add("fastenhancer_weights.zig", "pub const data: []const u8 = @embedFile(\"fe.q8\");\n");
+    } else fe_files.add("fastenhancer_weights.zig", "pub const data: []const u8 = \"\";\n");
+    step.root_module.addAnonymousImport("fastenhancer_weights", .{ .root_source_file = fe_root });
     step.linkLibC();
     if (target.result.abi != .musl) {
         step.linkSystemLibrary("m");
@@ -236,6 +270,20 @@ fn linkRuntime(
         step.addObjectFile(.{ .cwd_relative = lib });
         step.linkSystemLibrary("pthread");
         step.linkSystemLibrary("gcc_s");
+    }
+    if (bundle.reuse_a) |lib| {
+        // Localized Rust staticlib (NVIDIA Real-time RE-USE Mamba, 24 kHz + FIR resampler).
+        step.addObjectFile(.{ .cwd_relative = lib });
+        step.linkSystemLibrary("pthread");
+        step.linkSystemLibrary("gcc_s");
+    }
+    if (bundle.fastenhancer_a) |lib| {
+        step.addIncludePath(.{ .cwd_relative = bundle.fastenhancer_inc.? });
+        step.addCSourceFile(.{
+            .file = b.path("src/c/fe_eng.c"),
+            .flags = &.{"-std=c11"},
+        });
+        step.addObjectFile(.{ .cwd_relative = lib });
     }
     if (bundle.dpdf_a) |lib| {
         step.addIncludePath(.{ .cwd_relative = bundle.dpdf_inc.? });

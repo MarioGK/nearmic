@@ -242,6 +242,8 @@ fn pointsOf(row: Row) i32 {
 /// NEARMIC_LOCALVQE_LIB flip engine availability (and so the row set).
 fn pinEnv() void {
     _ = setenv("DF_THREADS", "1", 1);
+    _ = setenv("REUSE_THREADS", "4", 1);
+    _ = unsetenv("NEARMIC_REUSE_LAYERS");
     _ = unsetenv("NEARMIC_NO_POST");
     _ = unsetenv("NEARMIC_DF_ATTEN_DB");
     _ = unsetenv("NEARMIC_EQ");
@@ -250,6 +252,8 @@ fn pinEnv() void {
     _ = unsetenv("NEARMIC_LVL_SLOW_S");
     _ = unsetenv("NEARMIC_LVL_TARGET_DB");
     _ = unsetenv("NEARMIC_NO_GATE");
+    _ = unsetenv("NEARMIC_NO_COMP");
+    _ = unsetenv("NEARMIC_NO_DEESS");
     _ = unsetenv("NEARMIC_GATE_HOLD_MS");
     _ = unsetenv("NEARMIC_GATE_RELEASE_MS");
     _ = unsetenv("NEARMIC_GATE_DB");
